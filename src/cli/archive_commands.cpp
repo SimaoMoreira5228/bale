@@ -1,7 +1,9 @@
 #include "cli/archive_commands.hpp"
 
 #include "archive/reader.hpp"
+#include "cli/archive_input.hpp"
 #include "cli/filesystem_path.hpp"
+#include "cli/json.hpp"
 #include "cli/terminal_text.hpp"
 #include "cli/unlock.hpp"
 #include "formats/ar/reader.hpp"
@@ -20,6 +22,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <optional>
 #include <print>
@@ -50,6 +53,7 @@ struct CivilTime {
     unsigned day = 0;
     unsigned hour = 0;
     unsigned minute = 0;
+    unsigned second = 0;
 };
 
 [[nodiscard]] std::optional<CivilTime> civilFromUnix(std::int64_t seconds) {
@@ -67,6 +71,7 @@ struct CivilTime {
         .day = static_cast<unsigned>(date.day()),
         .hour = static_cast<unsigned>(time.hours().count()),
         .minute = static_cast<unsigned>(time.minutes().count()),
+        .second = static_cast<unsigned>(time.seconds().count()),
     };
 }
 
@@ -104,6 +109,116 @@ void printRow(
     }
 }
 
+std::string_view kindName(char kind) {
+    switch (kind) {
+    case '-':
+        return "file";
+    case 'd':
+        return "directory";
+    case 'l':
+        return "symlink";
+    case 'h':
+        return "hardlink";
+    case 'c':
+        return "character-device";
+    case 'b':
+        return "block-device";
+    case 'p':
+        return "fifo";
+    case 's':
+        return "socket";
+    default:
+        return "other";
+    }
+}
+
+std::string civilTimeText(const CivilTime& time) {
+    char buffer[32];
+    std::snprintf(
+        buffer,
+        sizeof(buffer),
+        "%04d-%02u-%02uT%02u:%02u:%02u",
+        time.year,
+        time.month,
+        time.day,
+        time.hour,
+        time.minute,
+        time.second
+    );
+    return buffer;
+}
+
+class Listing {
+  public:
+    Listing(bool json, bool detailed) : json_(json), detailed_(detailed) {
+        if (json_) {
+            writer_.beginArray();
+        }
+    }
+
+    Listing(const Listing&) = delete;
+    Listing& operator=(const Listing&) = delete;
+
+    ~Listing() {
+        if (!json_) {
+            return;
+        }
+        writer_.endArray();
+        std::fputc('\n', stdout);
+    }
+
+    void
+    row(char kind,
+        std::optional<std::uint64_t> size,
+        std::optional<CivilTime> time,
+        std::string_view name,
+        std::string_view target = {}) {
+        if (json_) {
+            writer_.beginObject();
+            writer_.key("path");
+            writer_.string(name);
+            writer_.key("kind");
+            writer_.string(kindName(kind));
+            writer_.key("size");
+            if (size) {
+                writer_.number(*size);
+            } else {
+                writer_.null();
+            }
+            writer_.key("modified");
+            if (time) {
+                writer_.string(civilTimeText(*time));
+            } else {
+                writer_.null();
+            }
+            writer_.key("target");
+            if (target.empty()) {
+                writer_.null();
+            } else {
+                writer_.string(target);
+            }
+            writer_.endObject();
+            return;
+        }
+
+        std::string escapedName;
+        auto displayed = escapeForTerminal(name, escapedName);
+        if (!detailed_) {
+            std::println("{}", displayed);
+            return;
+        }
+
+        std::string escapedTarget;
+        auto targetText = escapeForTerminal(target, escapedTarget);
+        printRow(kind, size, time, displayed, targetText);
+    }
+
+  private:
+    bool json_;
+    bool detailed_;
+    JsonWriter writer_{stdout};
+};
+
 [[nodiscard]] bool isZipDirectory(const zip::Entry& entry) {
     return entry.name.ends_with('/');
 }
@@ -133,6 +248,7 @@ void printRow(
         .day = dos.day,
         .hour = dos.hour,
         .minute = dos.minute,
+        .second = dos.second,
     };
 }
 
@@ -158,7 +274,7 @@ void printRow(
     return '?';
 }
 
-ExitCode listZip(std::string_view argument, File file, const ListOptions& options) {
+ExitCode listZip(std::string_view argument, File file, Listing& listing) {
     auto reader = zip::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
@@ -166,7 +282,6 @@ ExitCode listZip(std::string_view argument, File file, const ListOptions& option
 
     auto cursor = reader->entries();
     zip::Entry entry;
-    std::string escaped;
     std::string nameStorage;
     while (true) {
         auto more = cursor.next(entry);
@@ -181,12 +296,7 @@ ExitCode listZip(std::string_view argument, File file, const ListOptions& option
         if (!utf8Name) {
             return reportFailure(argument, utf8Name.error());
         }
-        auto name = escapeForTerminal(*utf8Name, escaped);
-        if (options.detailed) {
-            printRow(zipKind(entry), entry.uncompressedSize, zipTime(entry), name);
-        } else {
-            std::println("{}", name);
-        }
+        listing.row(zipKind(entry), entry.uncompressedSize, zipTime(entry), *utf8Name);
     }
 }
 
@@ -203,34 +313,25 @@ ExitCode listZip(std::string_view argument, File file, const ListOptions& option
     return civilFromUnix(seconds);
 }
 
-ExitCode listSevenZip(std::string_view argument, File file, const ListOptions& options) {
+ExitCode listSevenZip(std::string_view argument, File file, Listing& listing) {
     auto reader = sevenzip::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
-    std::string escaped;
     for (const auto& entry : reader->entries()) {
-        auto name = escapeForTerminal(entry.name, escaped);
-        if (!options.detailed) {
-            std::println("{}", name);
-            continue;
-        }
-
-        printRow(entry.directory ? 'd' : '-', entry.size, sevenZipTime(entry), name);
+        listing.row(entry.directory ? 'd' : '-', entry.size, sevenZipTime(entry), entry.name);
     }
     return ExitCode::Ok;
 }
 
-ExitCode listTar(std::string_view argument, OpenedArchive archive, const ListOptions& options) {
+ExitCode listTar(std::string_view argument, OpenedArchive archive, Listing& listing) {
     auto source = openTarSource(std::move(archive.file), archive.format.compression);
     if (!source) {
         return reportFailure(argument, source.error());
     }
 
     tar::Reader reader(std::move(*source));
-    std::string escapedPath;
-    std::string escapedTarget;
     while (true) {
         auto next = reader.next();
         if (!next) {
@@ -242,18 +343,12 @@ ExitCode listTar(std::string_view argument, OpenedArchive archive, const ListOpt
             return ExitCode::Ok;
         }
 
-        auto path = escapeForTerminal(entry->path, escapedPath);
-        if (!options.detailed) {
-            std::println("{}", path);
-            continue;
-        }
-
-        printRow(
+        listing.row(
             tarKind(entry->kind),
             entry->size,
             civilFromUnix(entry->mtimeSeconds),
-            path,
-            escapeForTerminal(entry->linkTarget, escapedTarget)
+            entry->path,
+            entry->linkTarget
         );
     }
 }
@@ -328,72 +423,49 @@ ExitCode listTar(std::string_view argument, OpenedArchive archive, const ListOpt
     return '?';
 }
 
-ExitCode listAr(std::string_view argument, File file, const ListOptions& options) {
+ExitCode listAr(std::string_view argument, File file, Listing& listing) {
     auto reader = ar::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
-    std::string escaped;
     for (const auto& entry : reader->entries()) {
-        auto name = escapeForTerminal(entry.name, escaped);
-        if (!options.detailed) {
-            std::println("{}", name);
-            continue;
-        }
-
-        printRow('-', entry.size, civilFromUnix(entry.mtimeSeconds), name);
+        listing.row('-', entry.size, civilFromUnix(entry.mtimeSeconds), entry.name);
     }
     return ExitCode::Ok;
 }
 
-ExitCode listCpio(std::string_view argument, File file, const ListOptions& options) {
+ExitCode listCpio(std::string_view argument, File file, Listing& listing) {
     auto reader = cpio::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
-    std::string escapedPath;
-    std::string escapedTarget;
     for (const auto& entry : reader->entries()) {
-        auto path = escapeForTerminal(entry.name, escapedPath);
-        if (!options.detailed) {
-            std::println("{}", path);
-            continue;
-        }
-
-        printRow(
+        listing.row(
             cpioKind(entry.kind),
             entry.size,
             civilFromUnix(entry.mtimeSeconds),
-            path,
-            escapeForTerminal(entry.linkTarget, escapedTarget)
+            entry.name,
+            entry.linkTarget
         );
     }
     return ExitCode::Ok;
 }
 
-ExitCode listRpm(std::string_view argument, File file, const ListOptions& options) {
+ExitCode listRpm(std::string_view argument, File file, Listing& listing) {
     auto reader = rpm::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
-    std::string escapedPath;
-    std::string escapedTarget;
     for (const auto& entry : reader->entries()) {
-        auto path = escapeForTerminal(entry.name, escapedPath);
-        if (!options.detailed) {
-            std::println("{}", path);
-            continue;
-        }
-
-        printRow(
+        listing.row(
             rpmKind(entry.kind),
             entry.size,
             civilFromUnix(entry.mtimeSeconds),
-            path,
-            escapeForTerminal(entry.linkTarget, escapedTarget)
+            entry.name,
+            entry.linkTarget
         );
     }
     return ExitCode::Ok;
@@ -417,46 +489,36 @@ ExitCode listRpm(std::string_view argument, File file, const ListOptions& option
     return '?';
 }
 
-ExitCode listCab(std::string_view argument, File file, const ListOptions& options) {
+ExitCode listCab(std::string_view argument, File file, Listing& listing) {
     auto reader = cab::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
-    std::string escaped;
     for (const auto& entry : reader->entries()) {
-        auto name = escapeForTerminal(entry.name, escaped);
-        if (!options.detailed) {
-            std::println("{}", name);
-            continue;
-        }
-
-        printRow(entry.directory ? 'd' : '-', entry.size, civilFromUnix(entry.mtimeSeconds), name);
+        listing.row(
+            entry.directory ? 'd' : '-',
+            entry.size,
+            civilFromUnix(entry.mtimeSeconds),
+            entry.name
+        );
     }
     return ExitCode::Ok;
 }
 
-ExitCode listIso(std::string_view argument, File file, const ListOptions& options) {
+ExitCode listIso(std::string_view argument, File file, Listing& listing) {
     auto reader = iso::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
-    std::string escapedPath;
-    std::string escapedTarget;
     for (const auto& entry : reader->entries()) {
-        auto path = escapeForTerminal(entry.name, escapedPath);
-        if (!options.detailed) {
-            std::println("{}", path);
-            continue;
-        }
-
-        printRow(
+        listing.row(
             isoKind(entry.kind),
             entry.size,
             civilFromUnix(entry.mtimeSeconds),
-            path,
-            escapeForTerminal(entry.linkTarget, escapedTarget)
+            entry.name,
+            entry.linkTarget
         );
     }
     return ExitCode::Ok;
@@ -489,7 +551,8 @@ ExitCode listIso(std::string_view argument, File file, const ListOptions& option
     return civilFromUnix(seconds);
 }
 
-ExitCode listBale(std::string_view argument, File file, const ListOptions& options) {
+ExitCode
+listBale(std::string_view argument, File file, const ListOptions& options, Listing& listing) {
     auto reader = archive::Reader::open(std::move(file));
     std::optional<archive::Reader> encrypted;
     if (!reader && reader.error().kind == ErrorKind::PasswordRequired) {
@@ -498,7 +561,7 @@ ExitCode listBale(std::string_view argument, File file, const ListOptions& optio
             return reportFailure(argument, unlock.error());
         }
         // NOTE: reopen the file for the encrypted path; the moved-from File is unusable.
-        auto retry = File::openRead(pathFromUtf8(argument));
+        auto retry = openInputFile(argument);
         if (!retry) {
             return reportFailure(argument, retry.error());
         }
@@ -519,26 +582,12 @@ ExitCode listBale(std::string_view argument, File file, const ListOptions& optio
     if (auto signed_ = requireSignatures(active, options.verifyKeys); !signed_) {
         return reportFailure(argument, signed_.error());
     }
-    if (!options.verifyKeys.empty()) {
+    if (!options.verifyKeys.empty() && !options.json) {
         std::println("signature: ok, signed by the verification key");
     }
 
-    std::string escapedPath;
-    std::string escapedTarget;
     for (const auto& entry : active.manifest().entries) {
-        auto path = escapeForTerminal(entry.path, escapedPath);
-        if (!options.detailed) {
-            std::println("{}", path);
-            continue;
-        }
-
-        printRow(
-            baleKind(entry.kind),
-            entry.length,
-            baleTime(entry),
-            path,
-            escapeForTerminal(entry.target, escapedTarget)
-        );
+        listing.row(baleKind(entry.kind), entry.length, baleTime(entry), entry.path, entry.target);
     }
     return ExitCode::Ok;
 }
@@ -556,7 +605,7 @@ ExitCode testBale(
         if (!unlock) {
             return reportFailure(argument, unlock.error());
         }
-        auto retry = File::openRead(pathFromUtf8(argument));
+        auto retry = openInputFile(argument);
         if (!retry) {
             return reportFailure(argument, retry.error());
         }
@@ -849,27 +898,20 @@ ExitCode testCab(std::string_view argument, File file) {
     return result;
 }
 
-ExitCode listWim(std::string_view argument, File file, const ListOptions& options) {
+ExitCode
+listWim(std::string_view argument, File file, const ListOptions& options, Listing& listing) {
     auto reader = wim::Reader::open(std::move(file), {}, options.imageIndex);
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
-    std::string escapedPath;
-    std::string escapedTarget;
     for (const auto& entry : reader->entries()) {
-        auto path = escapeForTerminal(entry.name, escapedPath);
-        if (!options.detailed) {
-            std::println("{}", path);
-            continue;
-        }
-
-        printRow(
+        listing.row(
             wimKind(entry.kind),
             entry.size,
             civilFromUnix(entry.mtimeSeconds),
-            path,
-            escapeForTerminal(entry.linkTarget, escapedTarget)
+            entry.name,
+            entry.linkTarget
         );
     }
     return ExitCode::Ok;
@@ -977,8 +1019,7 @@ ExitCode testTar(std::string_view argument, OpenedArchive archive) {
     return ExitCode::Ok;
 }
 
-ExitCode
-listSingleFile(std::string_view argument, OpenedArchive archive, const ListOptions& options) {
+ExitCode listSingleFile(std::string_view argument, OpenedArchive archive, Listing& listing) {
     auto stream = CompressedStream::open(std::move(archive.file), archive.format.compression);
     if (!stream) {
         return reportFailure(argument, stream.error());
@@ -990,19 +1031,12 @@ listSingleFile(std::string_view argument, OpenedArchive archive, const ListOptio
         return reportFailure(argument, path.error());
     }
 
-    std::string escaped;
-    auto name = escapeForTerminal(path->path, escaped);
-    if (!options.detailed) {
-        std::println("{}", name);
-        return ExitCode::Ok;
-    }
-
     std::optional<CivilTime> time;
     const auto* header = stream->gzipHeader();
     if (header != nullptr && header->mtime != 0) {
         time = civilFromUnix(header->mtime);
     }
-    printRow('-', std::nullopt, time, name);
+    listing.row('-', std::nullopt, time, path->path);
     return ExitCode::Ok;
 }
 
@@ -1066,7 +1100,7 @@ ExitCode reportFailure(std::string_view context, const Error& error) {
 }
 
 Result<OpenedArchive> openArchive(std::string_view argument) {
-    auto file = File::openRead(pathFromUtf8(argument));
+    auto file = openInputFile(argument);
     if (!file) {
         return tl::unexpected<Error>(file.error());
     }
@@ -1110,7 +1144,9 @@ singleFileName(std::string_view archive, const CompressedStream& stream, std::st
         }
     }
 
-    auto leaf = pathToUtf8(pathFromUtf8(archive).filename());
+    const bool streamed = isStandardStream(archive);
+    std::string leaf =
+        streamed ? std::string("stdin") : pathToUtf8(pathFromUtf8(archive).filename());
     bool stripped = false;
     for (std::string_view suffix :
          {std::string_view(".gz"),
@@ -1123,7 +1159,7 @@ singleFileName(std::string_view archive, const CompressedStream& stream, std::st
             break;
         }
     }
-    if (!stripped) {
+    if (!stripped && !streamed) {
         leaf += ".out";
     }
     return normalizeArchivePath(std::as_bytes(std::span(leaf)), policy, limits, out);
@@ -1151,29 +1187,30 @@ ExitCode listArchive(std::string_view argument, const ListOptions& options) {
         );
     }
 
+    Listing listing(options.json, options.detailed);
     switch (archive->format.container) {
     case Container::Bale:
-        return listBale(argument, std::move(archive->file), options);
+        return listBale(argument, std::move(archive->file), options, listing);
     case Container::Zip:
-        return listZip(argument, std::move(archive->file), options);
+        return listZip(argument, std::move(archive->file), listing);
     case Container::SevenZip:
-        return listSevenZip(argument, std::move(archive->file), options);
+        return listSevenZip(argument, std::move(archive->file), listing);
     case Container::SingleFile:
-        return listSingleFile(argument, std::move(*archive), options);
+        return listSingleFile(argument, std::move(*archive), listing);
     case Container::Tar:
-        return listTar(argument, std::move(*archive), options);
+        return listTar(argument, std::move(*archive), listing);
     case Container::Ar:
-        return listAr(argument, std::move(archive->file), options);
+        return listAr(argument, std::move(archive->file), listing);
     case Container::Cpio:
-        return listCpio(argument, std::move(archive->file), options);
+        return listCpio(argument, std::move(archive->file), listing);
     case Container::Rpm:
-        return listRpm(argument, std::move(archive->file), options);
+        return listRpm(argument, std::move(archive->file), listing);
     case Container::Cab:
-        return listCab(argument, std::move(archive->file), options);
+        return listCab(argument, std::move(archive->file), listing);
     case Container::Iso:
-        return listIso(argument, std::move(archive->file), options);
+        return listIso(argument, std::move(archive->file), listing);
     case Container::Wim:
-        return listWim(argument, std::move(archive->file), options);
+        return listWim(argument, std::move(archive->file), options, listing);
     case Container::Unknown:
     default:
         return reportFailure(

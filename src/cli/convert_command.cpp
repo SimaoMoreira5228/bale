@@ -1,5 +1,6 @@
 #include "archive/reader.hpp"
 #include "cli/archive_commands.hpp"
+#include "cli/archive_input.hpp"
 #include "cli/archive_output.hpp"
 #include "cli/filesystem_path.hpp"
 #include "cli/terminal_text.hpp"
@@ -15,6 +16,7 @@
 #include "security/archive_path.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <print>
@@ -836,22 +838,25 @@ convertArchive(std::string_view input, std::string_view output, const ConvertOpt
         return reportFailure(input, archive.error());
     }
 
-    std::filesystem::path outputPath = pathFromUtf8(output);
-    auto file = File::createNew(outputPath);
+    const bool streamed = isStandardStream(output);
+    auto file = openOutputFile(output);
     if (!file) {
         return reportFailure(output, file.error());
     }
 
     auto summary = convert(std::move(*archive), std::move(*file), options);
     if (!summary) {
-        std::error_code ignored;
-        std::filesystem::remove(outputPath, ignored);
+        if (!streamed) {
+            std::error_code ignored;
+            std::filesystem::remove(pathFromUtf8(output), ignored);
+        }
         return reportFailure(input, summary.error());
     }
 
     std::string escapedInput;
     std::string escapedOutput;
     std::println(
+        streamed ? stderr : stdout,
         "converted {} to {} ({}): {} entries, {} bytes total",
         escapeForTerminal(input, escapedInput),
         escapeForTerminal(output, escapedOutput),

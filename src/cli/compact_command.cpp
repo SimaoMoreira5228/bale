@@ -1,10 +1,12 @@
 #include "archive/reader.hpp"
 #include "archive/writer.hpp"
 #include "cli/archive_commands.hpp"
+#include "cli/archive_input.hpp"
 #include "cli/filesystem_path.hpp"
 #include "cli/terminal_text.hpp"
 #include "cli/unlock.hpp"
 
+#include <cstdio>
 #include <filesystem>
 #include <print>
 #include <system_error>
@@ -21,7 +23,7 @@ ExitCode compactArchive(
     const std::optional<std::string>& signKeyFile,
     const VerifyKeys& verifyKeys
 ) {
-    auto input = File::openRead(pathFromUtf8(archivePath));
+    auto input = openInputFile(archivePath);
     if (!input) {
         return reportFailure(archivePath, input.error());
     }
@@ -38,7 +40,7 @@ ExitCode compactArchive(
         if (!unlock) {
             return reportFailure(archivePath, unlock.error());
         }
-        auto retry = File::openRead(pathFromUtf8(archivePath));
+        auto retry = openInputFile(archivePath);
         if (!retry) {
             return reportFailure(archivePath, retry.error());
         }
@@ -68,8 +70,8 @@ ExitCode compactArchive(
         signSeeds = std::move(*seeds);
     }
 
-    std::filesystem::path output = pathFromUtf8(outputPath);
-    auto file = File::createNew(output);
+    const bool streamed = isStandardStream(outputPath);
+    auto file = openOutputFile(outputPath);
     if (!file) {
         return reportFailure(outputPath, file.error());
     }
@@ -87,19 +89,17 @@ ExitCode compactArchive(
         summary = archive::Writer::compact(std::move(*file), active, durable, std::move(signSeeds));
     }
     if (!summary) {
-        std::error_code ignored;
-        std::filesystem::remove(output, ignored);
-        return reportFailure(archivePath, summary.error());
-    }
-    if (!summary) {
-        std::error_code ignored;
-        std::filesystem::remove(output, ignored);
+        if (!streamed) {
+            std::error_code ignored;
+            std::filesystem::remove(pathFromUtf8(outputPath), ignored);
+        }
         return reportFailure(archivePath, summary.error());
     }
 
     std::string escapedArchive;
     std::string escapedOutput;
     std::println(
+        streamed ? stderr : stdout,
         "compacted {} to {}: {} entries, {} data records, {} bytes",
         escapeForTerminal(archivePath, escapedArchive),
         escapeForTerminal(outputPath, escapedOutput),

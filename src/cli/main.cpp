@@ -1,4 +1,6 @@
 #include "cli/archive_commands.hpp"
+#include "cli/archive_input.hpp"
+#include "cli/formats_command.hpp"
 #include "cli/unlock.hpp"
 
 #include <charconv>
@@ -23,8 +25,16 @@
 namespace {
 
 using bale::cli::ExitCode;
+using bale::cli::isStandardStream;
+
+[[nodiscard]] bool isOption(std::string_view argument) {
+    return argument.size() > 1 && argument.front() == '-';
+}
 
 constexpr std::string_view usage = R"(usage: bale <command> [arguments]
+
+  An archive named - is standard input when reading (spooled to a private
+  temporary file) and standard output for create, convert and compact.
 
 commands:
   create <archive> <dir> [options]
@@ -63,11 +73,12 @@ commands:
   compact <archive.bale> <output.bale> [--sync] [--experimental-encryption] [--key-file <path>]
       [--sign <path>] [--verify-key <hex>]
       write the current snapshot to a new archive and keep the source
-  list <archive> [--long] [--image <n>] [--key-file <path>] [--verify-key <hex>]   list entries, --long adds type, size and modification time
+  list <archive> [--long] [--json] [--image <n>] [--key-file <path>] [--verify-key <hex>]   list entries, --long adds type, size and modification time
   test <archive> [--image <n>] [--key-file <path>] [--verify-key <hex>]            check archive structure and entry checksums
   repair <archive> [--key-file <path>] [--verify-key <hex>]          repair stripe damage with parity, then check like test
-  info <archive> [--key-file <path>] [--verify-key <hex>]            show the format and, for .bale, the recorded compression profile
-  history <archive.bale> [--key-file <path>] [--verify-key <hex>]    list committed snapshots in a native archive
+  info <archive> [--json] [--key-file <path>] [--verify-key <hex>]   show the format and, for .bale, the recorded compression profile
+  history <archive.bale> [--json] [--key-file <path>] [--verify-key <hex>]  list committed snapshots in a native archive
+  inspect <archive.bale> [--records]                                 dump native record framing; --records lists every record
   extract <archive> [options]
       -o, --output <dir>      extract into dir (default: current directory)
       --image <n>             wim image index (default: bootable image, else image 1)
@@ -80,7 +91,7 @@ commands:
   context add <path>         create <path>.bale from a file or directory
   context extract-here <archive.bale>
   context extract-folder <archive.bale>
-  formats                   show which formats bale can read and create
+  formats [--json]          show which formats bale can read and create, and their capabilities
   help                      show this message
 
 signatures: no PKI, no key servers, no web of trust. A signer holds an Ed25519 secret key
@@ -116,6 +127,10 @@ int runList(std::span<const std::string_view> arguments) {
             options.detailed = true;
             continue;
         }
+        if (argument == "--json") {
+            options.json = true;
+            continue;
+        }
         if (argument == "--image") {
             if (index + 1 == arguments.size()) {
                 return usageError("--image needs an index");
@@ -146,7 +161,7 @@ int runList(std::span<const std::string_view> arguments) {
             options.verifyKeys.push_back(*parsed);
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError("unknown option for list");
         }
         if (!archive.empty()) {
@@ -161,12 +176,40 @@ int runList(std::span<const std::string_view> arguments) {
     return exitWith(bale::cli::listArchive(archive, options));
 }
 
+int runInspect(std::span<const std::string_view> arguments) {
+    bale::cli::InspectOptions options;
+    std::string_view archive;
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        const std::string_view argument = arguments[index];
+        if (argument == "--records") {
+            options.records = true;
+            continue;
+        }
+        if (isOption(argument)) {
+            return usageError("unknown option for inspect");
+        }
+        if (!archive.empty()) {
+            return usageError("inspect takes one archive");
+        }
+        archive = argument;
+    }
+    if (archive.empty()) {
+        return usageError("inspect needs an archive");
+    }
+    return exitWith(bale::cli::inspectArchive(archive, options));
+}
+
 int runHistory(std::span<const std::string_view> arguments) {
     std::optional<std::string> keyFile;
     bale::cli::VerifyKeys verifyKeys;
     std::string_view archive;
+    bool json = false;
     for (std::size_t index = 0; index < arguments.size(); ++index) {
         const std::string_view argument = arguments[index];
+        if (argument == "--json") {
+            json = true;
+            continue;
+        }
         if (argument == "--key-file") {
             if (index + 1 == arguments.size()) {
                 return usageError("--key-file needs a path");
@@ -185,7 +228,7 @@ int runHistory(std::span<const std::string_view> arguments) {
             verifyKeys.push_back(*parsed);
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError("unknown option for history");
         }
         if (!archive.empty()) {
@@ -196,7 +239,7 @@ int runHistory(std::span<const std::string_view> arguments) {
     if (archive.empty()) {
         return usageError("history needs an archive");
     }
-    return exitWith(bale::cli::historyArchive(archive, keyFile, verifyKeys));
+    return exitWith(bale::cli::historyArchive(archive, keyFile, verifyKeys, json));
 }
 
 std::optional<std::uint32_t> parseSize(std::string_view text) {
@@ -434,7 +477,7 @@ int runCreate(std::span<const std::string_view> arguments, bool update = false) 
             options.signKeyFile = std::string(arguments[index]);
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError(update ? "unknown option for update" : "unknown option for create");
         }
         positional.push_back(argument);
@@ -445,6 +488,13 @@ int runCreate(std::span<const std::string_view> arguments, bool update = false) 
             update ? "update takes an archive and a directory"
                    : "create takes an archive and a directory"
         );
+    }
+
+    if (update && isStandardStream(positional[0])) {
+        return usageError("update needs a named archive; standard input is read-only");
+    }
+    if (!update && isStandardStream(positional[0]) && options.durable) {
+        return usageError("--sync cannot flush standard output");
     }
 
     if (update) {
@@ -552,6 +602,11 @@ int runCreate(std::span<const std::string_view> arguments, bool update = false) 
         }
     }
 
+    if (!update && isStandardStream(positional[0]) &&
+        !bale::cli::supportsStreamingOutput(options.format)) {
+        return usageError("this format needs a seekable output; write to a file");
+    }
+
     if (options.chunkPolicy == bale::archive::ChunkPolicy::Cdc) {
         if (chunkSizeSet) {
             return usageError("--chunk-size applies only to fixed chunking");
@@ -642,7 +697,7 @@ int runConvert(std::span<const std::string_view> arguments) {
             options.imageIndex = *parsed;
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError("unknown option for convert");
         }
         positional.push_back(argument);
@@ -656,6 +711,9 @@ int runConvert(std::span<const std::string_view> arguments) {
         return usageError("cannot tell the format from the output name; pass --format");
     }
     options.format = *format;
+    if (isStandardStream(positional[1]) && !bale::cli::supportsStreamingOutput(options.format)) {
+        return usageError("this format needs a seekable output; write to a file");
+    }
     if (options.format == bale::cli::OutputFormat::SevenZip) {
         if (codecName) {
             auto codec = bale::cli::parseSevenZipCodec(*codecName);
@@ -734,7 +792,7 @@ int runCompact(std::span<const std::string_view> arguments) {
             verifyKeys.push_back(*parsed);
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError("unknown option for compact");
         }
         positional.push_back(argument);
@@ -742,6 +800,9 @@ int runCompact(std::span<const std::string_view> arguments) {
 
     if (positional.size() != 2) {
         return usageError("compact takes a source archive and a new output path");
+    }
+    if (isStandardStream(positional[1]) && durable) {
+        return usageError("--sync cannot flush standard output");
     }
     return exitWith(
         bale::cli::compactArchive(
@@ -793,7 +854,7 @@ int runTest(std::span<const std::string_view> arguments) {
             verifyKeys.push_back(*parsed);
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError("test takes an archive and --key-file");
         }
         if (!archive.empty()) {
@@ -832,7 +893,7 @@ int runRepair(std::span<const std::string_view> arguments) {
             verifyKeys.push_back(*parsed);
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError("repair takes an archive and --key-file");
         }
         if (!archive.empty()) {
@@ -842,6 +903,9 @@ int runRepair(std::span<const std::string_view> arguments) {
     }
     if (archive.empty()) {
         return usageError("repair takes exactly one archive");
+    }
+    if (isStandardStream(archive)) {
+        return usageError("repair needs a writable archive file");
     }
     return exitWith(bale::cli::repairArchive(archive, keyFile, verifyKeys));
 }
@@ -909,7 +973,7 @@ int runExtract(std::span<const std::string_view> arguments) {
             policy.durable = true;
             continue;
         }
-        if (argument.starts_with('-')) {
+        if (isOption(argument)) {
             return usageError("unknown option for extract");
         }
         if (!archive.empty()) {
@@ -942,64 +1006,16 @@ int runContext(std::span<const std::string_view> arguments) {
     return usageError("unknown context action");
 }
 
-void printFormat(std::string_view format, bool create, std::string_view notes) {
-    std::println(
-        "{:<8} {:<5} {:<5} {:<8} {:<7} {}",
-        format,
-        "yes",
-        "yes",
-        "yes",
-        create ? "yes" : "no",
-        notes
-    );
-}
-
-int runFormats() {
-    std::println(
-        "{:<8} {:<5} {:<5} {:<8} {:<7} {}",
-        "format",
-        "list",
-        "test",
-        "extract",
-        "create",
-        "notes"
-    );
-    printFormat("zip", true, "stored and deflate, ZIP64, no encryption");
-    printFormat(
-        "7z",
-        true,
-        "copy, lzma1, lzma2, deflate, bzip2; standalone BCJ and one main-codec+BCJ chain; "
-        "solid blocks decode from the block start; no encryption or other filters"
-    );
-    printFormat("tar", true, "ustar, pax, GNU long names; no sparse files");
-    printFormat("tar.gz", true, "tar inside gzip, recognized by content; read as one stream");
-    printFormat("tar.zst", true, "tar inside zstd, recognized by content; read as one stream");
-    printFormat("tar.xz", false, "tar inside xz, recognized by content; read as one stream");
-    printFormat("tar.bz2", false, "tar inside bzip2, recognized by content; read as one stream");
-    printFormat("ar", false, "read-only; System V, GNU and BSD members, skips symbol tables");
-    printFormat("cpio", false, "read-only; SVR4 newc and crc headers, no odc or binary headers");
-    printFormat(
-        "rpm",
-        false,
-        "read-only; v3/v4 lead, gzip/xz/zstd/bzip2 cpio payloads; signatures listed, never verified"
-    );
-    printFormat("cab", false, "read-only; stored, MSZIP and LZX folders; no multi-cabinet sets");
-    printFormat(
-        "wim",
-        false,
-        "read-only; stored and lzx resources, multi-image via --image; no xpress or lzms"
-    );
-    printFormat("iso", false, "read-only; ISO9660 with Rock Ridge, Joliet and El Torito");
-    printFormat("gzip", false, "one compressed file, multi-member; named by FNAME or archive name");
-    printFormat("zstd", false, "one compressed file, multi-frame, window up to 128 MiB");
-    printFormat("xz", false, "one compressed file, multi-stream; memory capped at 256 MiB");
-    printFormat("bzip2", false, "one compressed file, multi-stream; read as one stream");
-    printFormat(
-        "bale",
-        true,
-        "native format, raw, zstd, lz4, lzma2 and brotli chunks, presets; not frozen"
-    );
-    return exitWith(ExitCode::Ok);
+int runFormats(std::span<const std::string_view> arguments) {
+    bool json = false;
+    for (const std::string_view argument : arguments) {
+        if (argument == "--json") {
+            json = true;
+            continue;
+        }
+        return usageError("formats takes --json");
+    }
+    return exitWith(bale::cli::formatsCommand(json));
 }
 
 int run(std::span<const std::string_view> argv) {
@@ -1028,7 +1044,12 @@ int run(std::span<const std::string_view> argv) {
         std::optional<std::string> keyFile;
         bale::cli::VerifyKeys verifyKeys;
         std::string_view archive;
+        bool json = false;
         for (std::size_t index = 0; index < rest.size(); ++index) {
+            if (rest[index] == "--json") {
+                json = true;
+                continue;
+            }
             if (rest[index] == "--key-file") {
                 if (index + 1 == rest.size()) {
                     return usageError("--key-file needs a path");
@@ -1048,7 +1069,7 @@ int run(std::span<const std::string_view> argv) {
                 verifyKeys.push_back(*parsed);
                 continue;
             }
-            if (rest[index].starts_with('-') || !archive.empty()) {
+            if (isOption(rest[index]) || !archive.empty()) {
                 return usageError("info takes exactly one archive and --key-file");
             }
             archive = rest[index];
@@ -1056,10 +1077,13 @@ int run(std::span<const std::string_view> argv) {
         if (archive.empty()) {
             return usageError("info takes exactly one archive");
         }
-        return exitWith(bale::cli::describeArchive(archive, keyFile, verifyKeys));
+        return exitWith(bale::cli::describeArchive(archive, keyFile, verifyKeys, json));
     }
     if (command == "history") {
         return runHistory(rest);
+    }
+    if (command == "inspect") {
+        return runInspect(rest);
     }
     if (command == "test") {
         return runTest(rest);
@@ -1074,7 +1098,7 @@ int run(std::span<const std::string_view> argv) {
         return runContext(rest);
     }
     if (command == "formats") {
-        return runFormats();
+        return runFormats(rest);
     }
     if (command == "help" || command == "--help" || command == "-h") {
         std::print("{}", usage);

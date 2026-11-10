@@ -14,15 +14,19 @@ bale create backup.tar.zst ./project --level 19
 bale convert backup.tar.gz backup.bale
 bale update backup.bale ./project
 bale history backup.bale
+bale inspect backup.bale --records
 bale info backup.bale
+bale info backup.bale --json
 bale compact backup.bale compacted.bale
 bale test backup.bale
 bale repair backup.bale
 bale list archive.zip
 bale list --long backup.tar
+bale list backup.bale --json
 bale test archive.zip
 bale extract backup.tar -o restored
 bale formats
+bale formats --json
 ```
 
 `extract` never writes outside the output directory. Paths with `..`, absolute paths, drive letters and Windows device names are refused. So are symlinks, unless you pass `--allow-symlinks`, and then only links that stay inside the output get created. Existing files are left alone unless you ask for `--replace` or `--skip-existing`. Every file is written to a temporary name first. It only moves into place once all of it is written and, if the format has a checksum, the checksum matches. A corrupt entry never shows up half-written under its real name.
@@ -33,9 +37,15 @@ bale formats
 
 `update` adds a new snapshot from the directory you pass. The snapshot becomes the archive's visible contents, and chunks already in the archive are reused when their contents match. For `.7z` archives, which have no appendable generation model, `update` instead rewrites the archive with the old entries and the directory merged, sorted, directory files winning name collisions.
 
+`-` works as the archive name when the operation can stream. `bale create - ./project --format bale > backup.bale`, `bale convert - - --format tar < old.bale > old.tar` and `bale list - < backup.bale` all work. Reading from a pipe spools to a private temporary file first, capped at 32 GiB, because archive readers need random access. Writing to stdout works for `bale` and the tar formats; ZIP and 7z rewrite bytes at known offsets and refuse. `--sync` also needs a real file. Progress and the summary stay on stderr whenever the archive owns stdout.
+
 Earlier snapshots stay in the file. Run `bale history backup.bale` to see their generation numbers
 and commit digests. `*` marks the current snapshot. `compact` writes the current snapshot and its
 referenced chunks to a new archive, leaving the source and its history alone.
+
+`bale inspect` shows the physical side: the superblock, and every footer with its generation and commit. Add `--records` to list each record's type, sequence number, offsets, lengths, codec and flags while checking its framing. Without the flag it only reads record prefixes, so it stays cheap on big archives; `bale test` is the one that checks content.
+
+`--json` gives the machine-readable version. `bale list <archive> --json`, `bale info <archive> --json`, `bale history <archive.bale> --json` and `bale formats --json` print one JSON document to stdout and keep the usual exit codes. List entries carry `path`, `kind`, `size`, `modified` and `target`; missing values are `null`. `formats --json` exposes the full capability matrix: read operations, creation, append, encryption, split volumes, solid mode and notes. Archive names that are not valid UTF-8 are replaced with U+FFFD so the output is always valid JSON.
 
 ## Experimental encrypted archives
 

@@ -1,9 +1,12 @@
 #include "archive/reader.hpp"
 #include "cli/archive_commands.hpp"
-#include "cli/filesystem_path.hpp"
+#include "cli/archive_input.hpp"
+#include "cli/json.hpp"
 #include "cli/unlock.hpp"
 
 #include <array>
+#include <cstdint>
+#include <cstdio>
 #include <print>
 #include <utility>
 
@@ -28,9 +31,10 @@ std::array<char, 64> digestHex(const Blake3Digest& digest) {
 ExitCode historyArchive(
     std::string_view argument,
     const std::optional<std::string>& keyFile,
-    const VerifyKeys& verifyKeys
+    const VerifyKeys& verifyKeys,
+    bool json
 ) {
-    auto file = File::openRead(pathFromUtf8(argument));
+    auto file = openInputFile(argument);
     if (!file) {
         return reportFailure(argument, file.error());
     }
@@ -43,7 +47,7 @@ ExitCode historyArchive(
             return reportFailure(argument, unlock.error());
         }
 
-        auto retry = File::openRead(pathFromUtf8(argument));
+        auto retry = openInputFile(argument);
         if (!retry) {
             return reportFailure(argument, retry.error());
         }
@@ -67,6 +71,28 @@ ExitCode historyArchive(
     }
 
     const auto history = active.history();
+    if (json) {
+        JsonWriter writer(stdout);
+        writer.beginArray();
+        for (std::size_t index = history.size(); index > 0; --index) {
+            const auto& generation = history[index - 1];
+            const auto digest = digestHex(generation.digest);
+            writer.beginObject();
+            writer.key("generation");
+            writer.number(static_cast<std::uint64_t>(generation.commit.generation));
+            writer.key("epoch");
+            writer.number(generation.commit.epoch);
+            writer.key("digest");
+            writer.string(std::string_view(digest.data(), digest.size()));
+            writer.key("current");
+            writer.boolean(index == history.size());
+            writer.endObject();
+        }
+        writer.endArray();
+        std::fputc('\n', stdout);
+        return ExitCode::Ok;
+    }
+
     std::println("* marks the current snapshot");
     for (std::size_t index = history.size(); index > 0; --index) {
         const auto& generation = history[index - 1];

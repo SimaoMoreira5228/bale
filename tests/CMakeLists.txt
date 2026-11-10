@@ -26,6 +26,7 @@ add_executable(bale_tests
     checksum/blake3_test.cpp
     checksum/crc_test.cpp
     cli/sevenzip_cli_test.cpp
+    cli/json_test.cpp
     cli/single_file_test.cpp
     cli/rpm_cli_test.cpp
     cli/repair_cli_test.cpp

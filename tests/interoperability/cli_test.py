@@ -4,6 +4,7 @@ import filecmp
 import gzip
 import importlib.util
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -41,6 +42,17 @@ def run(*args, cwd):
         text=True,
         encoding="utf-8",
         errors="replace",
+    )
+
+
+def run_bytes(*args, cwd, input_bytes=None, env=None):
+    return subprocess.run(
+        [str(BALE), *map(str, args)],
+        cwd=cwd,
+        input=input_bytes,
+        capture_output=True,
+        env=env,
+        timeout=60,
     )
 
 
@@ -757,6 +769,328 @@ def test_signatures(work, source):
     )
 
 
+def test_standard_streams(work, source):
+    native = work / "stream.bale"
+    expect_exit("stream create", run("create", native, source, cwd=work), EXIT_OK)
+    payload = native.read_bytes()
+    magic = b"BALE\r\n\x1a\n"
+
+    listed = run_bytes("list", "-", cwd=work, input_bytes=payload)
+    check(
+        "stdin list",
+        listed.returncode == EXIT_OK and b"docs/deep/random.bin" in listed.stdout,
+        listed.stderr.decode("utf-8", "replace"),
+    )
+
+    tested = run_bytes("test", "-", cwd=work, input_bytes=payload)
+    check(
+        "stdin test",
+        tested.returncode == EXIT_OK,
+        tested.stderr.decode("utf-8", "replace"),
+    )
+
+    output = work / "stdin-out"
+    extracted = run_bytes("extract", "-", "-o", output, cwd=work, input_bytes=payload)
+    check(
+        "stdin extract",
+        extracted.returncode == EXIT_OK,
+        extracted.stderr.decode("utf-8", "replace"),
+    )
+    check("stdin extract contents", same_tree(source, output), "extracted tree differs")
+
+    info = run_bytes("info", "-", cwd=work, input_bytes=payload)
+    check(
+        "stdin info",
+        info.returncode == EXIT_OK and info.stdout.startswith(b"format: bale"),
+        info.stderr.decode("utf-8", "replace"),
+    )
+
+    streamed = run_bytes("create", "-", source, "--format", "bale", cwd=work)
+    check(
+        "create to stdout",
+        streamed.returncode == EXIT_OK and streamed.stdout.startswith(magic),
+        streamed.stderr.decode("utf-8", "replace"),
+    )
+    check(
+        "create to stdout reports on stderr",
+        b"created -:" in streamed.stderr,
+        streamed.stderr.decode("utf-8", "replace"),
+    )
+    streamed_test = run_bytes("test", "-", cwd=work, input_bytes=streamed.stdout)
+    check(
+        "streamed archive verifies",
+        streamed_test.returncode == EXIT_OK,
+        streamed_test.stderr.decode("utf-8", "replace"),
+    )
+
+    tarred = run_bytes("create", "-", source, "--format", "tar", cwd=work)
+    check("tar to stdout", tarred.returncode == EXIT_OK, tarred.stderr.decode("utf-8", "replace"))
+    with tarfile.open(fileobj=io.BytesIO(tarred.stdout), mode="r:") as archive:
+        check(
+            "tar stdout members",
+            "docs/deep/random.bin" in archive.getnames(),
+            "missing member",
+        )
+
+    converted = run_bytes("convert", "-", "-", "--format", "tar", cwd=work, input_bytes=payload)
+    check(
+        "convert stream to stream",
+        converted.returncode == EXIT_OK,
+        converted.stderr.decode("utf-8", "replace"),
+    )
+    check(
+        "convert reports on stderr",
+        b"converted -" in converted.stderr,
+        converted.stderr.decode("utf-8", "replace"),
+    )
+    with tarfile.open(fileobj=io.BytesIO(converted.stdout), mode="r:") as archive:
+        check(
+            "converted stream members",
+            "docs/deep/random.bin" in archive.getnames(),
+            "missing member",
+        )
+
+    for format_name in ("zip", "7z"):
+        refused = run_bytes("create", "-", source, "--format", format_name, cwd=work)
+        check(
+            f"{format_name} refuses stdout",
+            refused.returncode == EXIT_USAGE and b"seekable" in refused.stderr,
+            f"exit {refused.returncode}: {refused.stderr.decode('utf-8', 'replace')}",
+        )
+
+    synced = run_bytes("create", "-", source, "--format", "bale", "--sync", cwd=work)
+    check(
+        "stdout refuses --sync",
+        synced.returncode == EXIT_USAGE,
+        f"exit {synced.returncode}",
+    )
+
+    updated = run_bytes("update", "-", source, cwd=work, input_bytes=b"")
+    check(
+        "update refuses stdin",
+        updated.returncode == EXIT_USAGE,
+        f"exit {updated.returncode}",
+    )
+
+    compacted = run_bytes("compact", native, "-", cwd=work)
+    check(
+        "compact to stdout",
+        compacted.returncode == EXIT_OK and compacted.stdout.startswith(magic),
+        compacted.stderr.decode("utf-8", "replace"),
+    )
+    compacted_path = work / "compacted-stream.bale"
+    compacted_path.write_bytes(compacted.stdout)
+    expect_exit("compacted stream test", run("test", compacted_path, cwd=work), EXIT_OK)
+
+    compact_sync = run_bytes("compact", native, "-", "--sync", cwd=work)
+    check(
+        "compact stdout refuses --sync",
+        compact_sync.returncode == EXIT_USAGE,
+        f"exit {compact_sync.returncode}",
+    )
+
+    spool_directory = work / "spool-tmp"
+    spool_directory.mkdir()
+    environment = os.environ.copy()
+    environment["TMPDIR"] = str(spool_directory)
+    environment["TMP"] = str(spool_directory)
+    environment["TEMP"] = str(spool_directory)
+    spooled = run_bytes("list", "-", cwd=work, input_bytes=payload, env=environment)
+    check(
+        "stdin list with private spool",
+        spooled.returncode == EXIT_OK and b"docs/deep/random.bin" in spooled.stdout,
+        spooled.stderr.decode("utf-8", "replace"),
+    )
+    check(
+        "spool leaves no file behind",
+        not any(spool_directory.iterdir()),
+        str(list(spool_directory.iterdir())),
+    )
+
+    empty = run_bytes("list", "-", cwd=work, input_bytes=b"")
+    check("empty stdin is refused", empty.returncode == EXIT_UNSUPPORTED, f"exit {empty.returncode}")
+
+    stored_zip = zip_bytes(source, zipfile.ZIP_STORED)
+    zip_stdin = run_bytes("test", "-", cwd=work, input_bytes=stored_zip)
+    check(
+        "zip stdin test",
+        zip_stdin.returncode == EXIT_OK,
+        zip_stdin.stderr.decode("utf-8", "replace"),
+    )
+
+    packed = gzip.compress(b"single file\n")
+    single = run_bytes("list", "-", cwd=work, input_bytes=packed)
+    check(
+        "gzip stdin name",
+        single.returncode == EXIT_OK and single.stdout.strip() == b"stdin",
+        single.stdout.decode("utf-8", "replace"),
+    )
+    single_out = work / "gzip-stdin-out"
+    single_extract = run_bytes("extract", "-", "-o", single_out, cwd=work, input_bytes=packed)
+    check(
+        "gzip stdin extract",
+        single_extract.returncode == EXIT_OK,
+        single_extract.stderr.decode("utf-8", "replace"),
+    )
+    check(
+        "gzip stdin contents",
+        (single_out / "stdin").read_bytes() == b"single file\n",
+        "content differs",
+    )
+
+
+def test_inspect(work, source):
+    archive = work / "inspect.bale"
+    expect_exit("inspect create", run("create", archive, source, cwd=work), EXIT_OK)
+
+    summary = run("inspect", archive, cwd=work)
+    expect_exit("inspect summary", summary, EXIT_OK)
+    check("inspect superblock", "superblock: version 1.0" in summary.stdout, summary.stdout)
+    check(
+        "inspect footer",
+        "generation 1" in summary.stdout and "footer" in summary.stdout,
+        summary.stdout,
+    )
+    check(
+        "inspect counts",
+        "records: " in summary.stdout and "footers: 1" in summary.stdout,
+        summary.stdout,
+    )
+    check("inspect summary hides records", "  data " not in summary.stdout, summary.stdout)
+
+    detailed = run("inspect", archive, "--records", cwd=work)
+    expect_exit("inspect records", detailed, EXIT_OK)
+    for kind in ("data", "manifest", "index", "commit"):
+        check(f"inspect lists {kind}", f"  {kind} " in detailed.stdout, detailed.stdout)
+
+    piped = run_bytes("inspect", "-", "--records", cwd=work, input_bytes=archive.read_bytes())
+    check(
+        "inspect from stdin",
+        piped.returncode == EXIT_OK and b"  data " in piped.stdout,
+        piped.stderr.decode("utf-8", "replace"),
+    )
+
+    zipped = work / "inspect.zip"
+    expect_exit("inspect zip create", run("create", zipped, source, cwd=work), EXIT_OK)
+    expect_exit(
+        "inspect refuses zip",
+        run("inspect", zipped, cwd=work),
+        EXIT_UNSUPPORTED,
+    )
+
+
+def test_json_output(work, source):
+    formats = run("formats", "--json", cwd=work)
+    expect_exit("formats json", formats, EXIT_OK)
+    catalog = {item["format"]: item for item in json.loads(formats.stdout)}
+    expected = {"zip", "7z", "tar.gz", "iso", "wim", "bale", "gzip"}
+    check("formats json covers formats", expected <= set(catalog), str(sorted(catalog)))
+    check(
+        "bale capabilities",
+        catalog["bale"]["append"]
+        and catalog["bale"]["encryptRead"]
+        and catalog["bale"]["encryptWrite"],
+        str(catalog["bale"]),
+    )
+    check(
+        "zip capabilities",
+        catalog["zip"]["create"] and not catalog["zip"]["solid"],
+        str(catalog["zip"]),
+    )
+    check("tar.xz is read only", not catalog["tar.xz"]["create"], str(catalog["tar.xz"]))
+    check("7z is solid", catalog["7z"]["solid"], str(catalog["7z"]))
+    keys = {
+        "format",
+        "list",
+        "test",
+        "extract",
+        "create",
+        "append",
+        "encryptRead",
+        "encryptWrite",
+        "splitVolumes",
+        "solid",
+        "notes",
+    }
+    check("formats json fields", all(keys <= set(item) for item in catalog.values()), "missing field")
+
+    archive = work / "json.bale"
+    expect_exit("json create", run("create", archive, source, cwd=work), EXIT_OK)
+    listing = run("list", archive, "--json", cwd=work)
+    expect_exit("json list", listing, EXIT_OK)
+    entries = json.loads(listing.stdout)
+    paths = {entry["path"]: entry for entry in entries}
+    check("json list paths", "docs/deep/random.bin" in paths, listing.stdout)
+    check("json list kind", paths["docs/deep/random.bin"]["kind"] == "file", listing.stdout)
+    check("json list size", paths["docs/deep/random.bin"]["size"] == 300_000, listing.stdout)
+    fields = {"path", "kind", "size", "modified", "target"}
+    check("json list fields", all(fields <= set(entry) for entry in entries), "missing field")
+
+    long_json = run("list", archive, "--long", "--json", cwd=work)
+    expect_exit("json long list", long_json, EXIT_OK)
+    check("json long list wins", json.loads(long_json.stdout) == entries, "outputs differ")
+
+    info = run("info", archive, "--json", cwd=work)
+    expect_exit("json info", info, EXIT_OK)
+    described = json.loads(info.stdout)
+    check("info json format", described["format"] == "bale", info.stdout)
+    check("info json entries", described["entries"] > 0, info.stdout)
+    check("info json writer", described["writer"]["codec"] == "zstd", info.stdout)
+    check("info json parity", described["parity"] is None, info.stdout)
+    check("info json signatures", described["signatures"] == [], info.stdout)
+
+    zipped = work / "json.zip"
+    expect_exit("json zip create", run("create", zipped, source, cwd=work), EXIT_OK)
+    zip_info = run("info", zipped, "--json", cwd=work)
+    expect_exit("json zip info", zip_info, EXIT_OK)
+    check("json zip format", json.loads(zip_info.stdout)["format"] == "zip", zip_info.stdout)
+    zip_list = run("list", zipped, "--json", cwd=work)
+    expect_exit("json zip list", zip_list, EXIT_OK)
+    check(
+        "json zip entries",
+        any(item["path"] == "docs/deep/random.bin" for item in json.loads(zip_list.stdout)),
+        zip_list.stdout,
+    )
+
+    packed = work / "json.gz"
+    packed.write_bytes(gzip.compress(b"packed\n"))
+    packed_list = run("list", packed, "--json", cwd=work)
+    expect_exit("json gzip list", packed_list, EXIT_OK)
+    packed_entries = json.loads(packed_list.stdout)
+    check(
+        "json gzip entry",
+        len(packed_entries) == 1
+        and packed_entries[0]["path"] == "json"
+        and packed_entries[0]["size"] is None,
+        packed_list.stdout,
+    )
+
+    history = run("history", archive, "--json", cwd=work)
+    expect_exit("json history", history, EXIT_OK)
+    snapshots = json.loads(history.stdout)
+    check("json history one", len(snapshots) == 1 and snapshots[0]["current"], history.stdout)
+    check(
+        "json history digest",
+        len(snapshots[0]["digest"]) == 64,
+        history.stdout,
+    )
+
+    expect_exit("json update", run("update", archive, source, cwd=work), EXIT_OK)
+    history = run("history", archive, "--json", cwd=work)
+    expect_exit("json history two", history, EXIT_OK)
+    snapshots = json.loads(history.stdout)
+    check(
+        "json history order",
+        [item["generation"] for item in snapshots] == [2, 1],
+        history.stdout,
+    )
+    check(
+        "json history current",
+        [item["current"] for item in snapshots] == [True, False],
+        history.stdout,
+    )
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="bale-cli-") as directory:
         work = Path(directory)
@@ -779,11 +1113,14 @@ def main():
             lambda: test_truncated_tgz(work, source),
             lambda: test_errors_and_escaping(work),
             lambda: test_created_formats(work),
+            lambda: test_standard_streams(work, source),
+            lambda: test_inspect(work, source),
+            lambda: test_json_output(work, source),
         ]
         for index, run_check in enumerate(checks):
             try:
                 run_check()
-            except OSError as error:
+            except (OSError, json.JSONDecodeError) as error:
                 failures.append(f"check {index} crashed: {error}")
 
     for failure in failures:

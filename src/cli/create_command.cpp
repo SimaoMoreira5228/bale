@@ -1,5 +1,6 @@
 #include "archive/writer.hpp"
 #include "cli/archive_commands.hpp"
+#include "cli/archive_input.hpp"
 #include "cli/archive_output.hpp"
 #include "cli/filesystem_path.hpp"
 #include "cli/prompt.hpp"
@@ -8,6 +9,7 @@
 #include "formats/detect.hpp"
 #include "fswalk/tree_walker.hpp"
 
+#include <cstdio>
 #include <filesystem>
 #include <print>
 #include <string>
@@ -76,6 +78,7 @@ ExitCode writeArchive(
     std::string_view directory,
     const CreateOptions& options
 ) {
+    std::FILE* summaryOut = isStandardStream(archivePath) ? stderr : stdout;
     std::vector<crypto::SecretBytes> signSeeds;
     if (options.signKeyFile) {
         auto seeds = loadSignSeeds(*options.signKeyFile);
@@ -136,6 +139,7 @@ ExitCode writeArchive(
         }
         std::string escaped;
         std::println(
+            summaryOut,
             "created {}: {} entries, {} bytes of content in {} unique of {} chunks, {} bytes total "
             "(encrypted, experimental)",
             escapeForTerminal(archivePath, escaped),
@@ -198,6 +202,7 @@ ExitCode writeArchive(
     if (summary->native) {
         const auto native = summary->native.value_or(archive::WriteSummary{});
         std::println(
+            summaryOut,
             "created {}: {} entries, {} bytes of content in {} unique of {} chunks, {} bytes total",
             escapeForTerminal(archivePath, escaped),
             native.entries,
@@ -209,6 +214,7 @@ ExitCode writeArchive(
         return ExitCode::Ok;
     }
     std::println(
+        summaryOut,
         "created {} ({}): {} entries, {} bytes total",
         escapeForTerminal(archivePath, escaped),
         name(options.format),
@@ -225,16 +231,16 @@ ExitCode createArchive(
     std::string_view directory,
     const CreateOptions& options
 ) {
-    std::filesystem::path output = pathFromUtf8(archivePath);
-    auto file = File::createNew(output);
+    const bool streamed = isStandardStream(archivePath);
+    auto file = openOutputFile(archivePath);
     if (!file) {
         return reportFailure(archivePath, file.error());
     }
 
     auto result = writeArchive(std::move(*file), archivePath, directory, options);
-    if (result != ExitCode::Ok) {
+    if (result != ExitCode::Ok && !streamed) {
         std::error_code ignored;
-        std::filesystem::remove(output, ignored);
+        std::filesystem::remove(pathFromUtf8(archivePath), ignored);
     }
     return result;
 }

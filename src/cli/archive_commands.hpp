@@ -60,6 +60,7 @@ void reportSkipped(const std::vector<SkippedPath>& skipped);
 
 struct ListOptions {
     bool detailed = false;
+    bool json = false;
     std::uint32_t imageIndex = 0;
     std::optional<std::string> keyFile;
     VerifyKeys verifyKeys;
@@ -143,14 +144,22 @@ convertArchive(std::string_view input, std::string_view output, const ConvertOpt
 [[nodiscard]] ExitCode describeArchive(
     std::string_view argument,
     const std::optional<std::string>& keyFile = std::nullopt,
-    const VerifyKeys& verifyKeys = {}
+    const VerifyKeys& verifyKeys = {},
+    bool json = false
 );
 
 [[nodiscard]] ExitCode historyArchive(
     std::string_view argument,
     const std::optional<std::string>& keyFile = std::nullopt,
-    const VerifyKeys& verifyKeys = {}
+    const VerifyKeys& verifyKeys = {},
+    bool json = false
 );
+
+struct InspectOptions {
+    bool records = false;
+};
+
+[[nodiscard]] ExitCode inspectArchive(std::string_view argument, const InspectOptions& options);
 
 [[nodiscard]] ExitCode repairArchive(
     std::string_view archivePath,

@@ -1,5 +1,6 @@
 #include "archive/reader.hpp"
 #include "cli/archive_commands.hpp"
+#include "cli/archive_input.hpp"
 #include "cli/filesystem_path.hpp"
 #include "cli/terminal_text.hpp"
 #include "cli/unlock.hpp"
@@ -858,7 +859,7 @@ ExitCode extractBale(
         if (!unlock) {
             return reportFailure(argument, unlock.error());
         }
-        auto retry = File::openRead(pathFromUtf8(argument));
+        auto retry = openInputFile(argument);
         if (!retry) {
             return reportFailure(argument, retry.error());
         }

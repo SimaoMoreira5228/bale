@@ -1,16 +1,19 @@
 #include "archive/reader.hpp"
 #include "archive/writer_profile.hpp"
 #include "cli/archive_commands.hpp"
-#include "cli/filesystem_path.hpp"
+#include "cli/archive_input.hpp"
+#include "cli/json.hpp"
 #include "cli/terminal_text.hpp"
 #include "cli/unlock.hpp"
 #include "formats/rpm/reader.hpp"
 #include "formats/wim/reader.hpp"
 
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <optional>
 #include <print>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -93,11 +96,114 @@ void printWriter(const archive::WriterMetadata& writer) {
     }
 }
 
+std::string hexBytes(std::span<const std::byte> bytes) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(bytes.size() * 2);
+    for (std::byte value : bytes) {
+        const auto byte = static_cast<unsigned>(value);
+        hex.push_back(digits[byte >> 4]);
+        hex.push_back(digits[byte & 0xF]);
+    }
+    return hex;
+}
+
+std::optional<std::string_view> presetNameOf(std::uint64_t value) {
+    for (archive::Preset preset : archive::allPresets) {
+        if (static_cast<std::uint64_t>(preset) == value) {
+            return archive::presetName(preset);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<CodecId> knownCodec(std::uint64_t value) {
+    if (value > std::numeric_limits<std::uint32_t>::max()) {
+        return std::nullopt;
+    }
+    auto codec = static_cast<CodecId>(value);
+    if (codecName(codec) == "unknown") {
+        return std::nullopt;
+    }
+    return codec;
+}
+
+std::string_view chunkPolicyName(std::uint64_t value) {
+    if (value == static_cast<std::uint64_t>(archive::ChunkPolicy::Fixed)) {
+        return "fixed";
+    }
+    if (value == static_cast<std::uint64_t>(archive::ChunkPolicy::Cdc)) {
+        return "cdc";
+    }
+    return "unknown";
+}
+
+void writeWriterJson(JsonWriter& json, const archive::WriterMetadata& writer) {
+    if (writer.empty()) {
+        json.null();
+        return;
+    }
+
+    json.beginObject();
+    if (!writer.name.empty()) {
+        json.key("name");
+        json.string(writer.name);
+    }
+    if (writer.preset) {
+        if (auto preset = presetNameOf(*writer.preset)) {
+            json.key("preset");
+            json.string(*preset);
+        } else {
+            json.key("presetValue");
+            json.number(*writer.preset);
+        }
+    }
+    if (writer.codec) {
+        if (auto codec = knownCodec(*writer.codec)) {
+            json.key("codec");
+            json.string(codecName(*codec));
+        } else {
+            json.key("codecId");
+            json.number(*writer.codec);
+        }
+    }
+    if (writer.level) {
+        json.key("level");
+        json.number(*writer.level);
+    }
+    if (writer.chunkPolicy) {
+        json.key("chunkPolicy");
+        json.string(chunkPolicyName(*writer.chunkPolicy));
+    }
+    if (writer.chunkSize) {
+        json.key("chunkSize");
+        json.number(*writer.chunkSize);
+    }
+    if (writer.chunkMin) {
+        json.key("chunkMin");
+        json.number(*writer.chunkMin);
+    }
+    if (writer.chunkTarget) {
+        json.key("chunkTarget");
+        json.number(*writer.chunkTarget);
+    }
+    if (writer.chunkMax) {
+        json.key("chunkMax");
+        json.number(*writer.chunkMax);
+    }
+    if (writer.workers) {
+        json.key("workers");
+        json.number(*writer.workers);
+    }
+    json.endObject();
+}
+
 ExitCode describeNative(
     std::string_view argument,
     File file,
     const std::optional<std::string>& keyFile,
-    const VerifyKeys& verifyKeys
+    const VerifyKeys& verifyKeys,
+    bool json
 ) {
     auto reader = archive::Reader::open(std::move(file));
     std::optional<archive::Reader> encrypted;
@@ -106,7 +212,7 @@ ExitCode describeNative(
         if (!unlock) {
             return reportFailure(argument, unlock.error());
         }
-        auto retry = File::openRead(pathFromUtf8(argument));
+        auto retry = openInputFile(argument);
         if (!retry) {
             return reportFailure(argument, retry.error());
         }
@@ -131,6 +237,64 @@ ExitCode describeNative(
     std::uint64_t storedBytes = 0;
     for (const archive::IndexEntry& entry : active.index()) {
         storedBytes += entry.recordLength;
+    }
+
+    if (json) {
+        JsonWriter writer(stdout);
+        writer.beginObject();
+        writer.key("format");
+        writer.string("bale");
+        writer.key("generation");
+        writer.number(static_cast<std::uint64_t>(active.commit().generation));
+        writer.key("entries");
+        writer.number(static_cast<std::uint64_t>(active.manifest().entries.size()));
+        writer.key("chunks");
+        writer.number(static_cast<std::uint64_t>(active.index().size()));
+        writer.key("storedBytes");
+        writer.number(storedBytes);
+        writer.key("encrypted");
+        writer.boolean(active.encrypted());
+        if (active.encrypted()) {
+            writer.key("epoch");
+            writer.number(active.epoch());
+        }
+        writer.key("parity");
+        if (active.parity().present) {
+            writer.beginObject();
+            writer.key("experimental");
+            writer.boolean(true);
+            writer.key("dataShards");
+            writer.number(static_cast<std::uint64_t>(active.parity().dataShards));
+            writer.key("parityShards");
+            writer.number(static_cast<std::uint64_t>(active.parity().parityShards));
+            writer.key("shardBytes");
+            writer.number(static_cast<std::uint64_t>(active.parity().shardBytes));
+            writer.key("stripes");
+            writer.number(active.parity().stripeCount);
+            writer.endObject();
+        } else {
+            writer.null();
+        }
+        writer.key("signatures");
+        writer.beginArray();
+        for (const auto& signature : active.signatures()) {
+            writer.beginObject();
+            writer.key("signer");
+            writer.string(hexBytes(signature.signer));
+            writer.key("epoch");
+            writer.number(signature.epoch);
+            writer.endObject();
+        }
+        writer.endArray();
+        if (!verifyKeys.empty()) {
+            writer.key("signatureVerified");
+            writer.boolean(true);
+        }
+        writer.key("writer");
+        writeWriterJson(writer, active.manifest().writer);
+        writer.endObject();
+        std::fputc('\n', stdout);
+        return ExitCode::Ok;
     }
 
     std::println("format: bale");
@@ -180,13 +344,64 @@ ExitCode describeNative(
 
 }
 
-ExitCode describeRpm(std::string_view argument, File file) {
+ExitCode describeRpm(std::string_view argument, File file, bool json) {
     auto reader = rpm::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
     }
 
     const auto& package = reader->package();
+    if (json) {
+        JsonWriter writer(stdout);
+        writer.beginObject();
+        writer.key("format");
+        writer.string("rpm");
+        writer.key("package");
+        writer.beginObject();
+        writer.key("name");
+        writer.string(package.name);
+        writer.key("version");
+        writer.string(package.version);
+        writer.key("release");
+        writer.string(package.release);
+        writer.key("arch");
+        writer.string(package.arch);
+        writer.endObject();
+        writer.key("os");
+        writer.string(package.os);
+        writer.key("payload");
+        writer.beginObject();
+        writer.key("format");
+        writer.string(package.payloadFormat);
+        writer.key("compressor");
+        writer.string(package.payloadCompressor);
+        writer.key("uncompressed");
+        writer.boolean(package.uncompressed);
+        writer.key("bytes");
+        writer.number(package.payloadBytes);
+        writer.key("offset");
+        writer.number(package.payloadOffset);
+        writer.key("flags");
+        writer.string(package.payloadFlags);
+        writer.endObject();
+        writer.key("entries");
+        writer.number(reader->entryCount());
+        writer.key("signatures");
+        writer.beginObject();
+        writer.key("tags");
+        writer.beginArray();
+        for (const std::uint32_t tag : package.signatureTags) {
+            writer.number(static_cast<std::uint64_t>(tag));
+        }
+        writer.endArray();
+        writer.key("verified");
+        writer.boolean(false);
+        writer.endObject();
+        writer.endObject();
+        std::fputc('\n', stdout);
+        return ExitCode::Ok;
+    }
+
     std::println("format: rpm");
     std::println(
         "package: {}-{}-{}.{}",
@@ -236,10 +451,41 @@ ExitCode describeRpm(std::string_view argument, File file) {
     return ExitCode::Ok;
 }
 
-ExitCode describeWim(std::string_view argument, File file) {
+ExitCode describeWim(std::string_view argument, File file, bool json) {
     auto reader = wim::Reader::open(std::move(file));
     if (!reader) {
         return reportFailure(argument, reader.error());
+    }
+
+    if (json) {
+        JsonWriter writer(stdout);
+        writer.beginObject();
+        writer.key("format");
+        writer.string("wim");
+        writer.key("compression");
+        writer.string(wim::compressionName(reader->compression()));
+        writer.key("images");
+        writer.beginArray();
+        std::uint32_t index = 0;
+        for (const auto& image : reader->images()) {
+            ++index;
+            writer.beginObject();
+            writer.key("index");
+            writer.number(static_cast<std::uint64_t>(index));
+            writer.key("name");
+            writer.string(image.name);
+            writer.endObject();
+        }
+        writer.endArray();
+        writer.key("boot");
+        if (reader->bootImage() == 0) {
+            writer.null();
+        } else {
+            writer.number(static_cast<std::uint64_t>(reader->bootImage()));
+        }
+        writer.endObject();
+        std::fputc('\n', stdout);
+        return ExitCode::Ok;
     }
 
     std::println("format: wim");
@@ -262,7 +508,8 @@ ExitCode describeWim(std::string_view argument, File file) {
 ExitCode describeArchive(
     std::string_view argument,
     const std::optional<std::string>& keyFile,
-    const VerifyKeys& verifyKeys
+    const VerifyKeys& verifyKeys,
+    bool json
 ) {
     auto archive = openArchive(argument);
     if (!archive) {
@@ -279,13 +526,22 @@ ExitCode describeArchive(
     }
 
     if (archive->format.container == Container::Bale) {
-        return describeNative(argument, std::move(archive->file), keyFile, verifyKeys);
+        return describeNative(argument, std::move(archive->file), keyFile, verifyKeys, json);
     }
     if (archive->format.container == Container::Wim) {
-        return describeWim(argument, std::move(archive->file));
+        return describeWim(argument, std::move(archive->file), json);
     }
     if (archive->format.container == Container::Rpm) {
-        return describeRpm(argument, std::move(archive->file));
+        return describeRpm(argument, std::move(archive->file), json);
+    }
+    if (json) {
+        JsonWriter writer(stdout);
+        writer.beginObject();
+        writer.key("format");
+        writer.string(name(archive->format));
+        writer.endObject();
+        std::fputc('\n', stdout);
+        return ExitCode::Ok;
     }
     std::println("format: {}", name(archive->format));
     return ExitCode::Ok;

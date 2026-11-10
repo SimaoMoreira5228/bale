@@ -17,7 +17,11 @@ class File {
 
     [[nodiscard]] static Result<File> openRegularNoFollow(const std::filesystem::path& path);
 
+    [[nodiscard]] static Result<File> openStandardInput();
+    [[nodiscard]] static Result<File> openStandardOutput();
+
     [[nodiscard]] static Result<File> createNew(const std::filesystem::path& path);
+    [[nodiscard]] static Result<File> createTemporary();
 
     File(const File&) = delete;
     File& operator=(const File&) = delete;
@@ -27,14 +31,20 @@ class File {
 
     [[nodiscard]] Result<File> duplicate() const;
 
+    [[nodiscard]] bool seekable() const {
+        return seekable_;
+    }
+
     [[nodiscard]] Result<std::uint64_t> size() const;
 
     [[nodiscard]] Result<std::size_t> readAt(std::uint64_t offset, std::span<std::byte> out) const;
     [[nodiscard]] Result<void> readExactAt(std::uint64_t offset, std::span<std::byte> out) const;
+    [[nodiscard]] Result<std::size_t> readSome(std::span<std::byte> out);
 
     [[nodiscard]] Result<void> append(std::span<const std::byte> data);
     [[nodiscard]] Result<void> writeAt(std::uint64_t offset, std::span<const std::byte> data);
     [[nodiscard]] Result<void> truncate(std::uint64_t size);
+    [[nodiscard]] Result<void> rewind();
     [[nodiscard]] Result<void> sync();
 
   private:
@@ -44,14 +54,15 @@ class File {
     using Handle = int;
 #endif
 
-    explicit File(Handle handle, bool appendOnly = false) :
-        handle_(handle), appendOnly_(appendOnly) {
+    explicit File(Handle handle, bool appendOnly = false, bool seekable = true) :
+        handle_(handle), appendOnly_(appendOnly), seekable_(seekable) {
     }
 
     void close();
 
     Handle handle_;
     bool appendOnly_ = false;
+    bool seekable_ = true;
 };
 
 }

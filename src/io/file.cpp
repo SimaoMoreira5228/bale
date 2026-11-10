@@ -3,7 +3,11 @@
 #include "base/checked.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <random>
+#include <string>
+#include <system_error>
 #include <utility>
 
 #ifdef _WIN32
@@ -35,10 +39,53 @@ tl::unexpected<Error> systemFailure(std::string_view what, std::uint64_t offset 
     return failure;
 }
 
+#ifdef _WIN32
+bool seekableHandle(HANDLE handle) {
+    return GetFileType(handle) == FILE_TYPE_DISK;
+}
+#else
+bool seekableHandle(int handle) {
+    return ::lseek(handle, 0, SEEK_CUR) >= 0;
+}
+#endif
+
+constexpr std::uint32_t temporaryNameAttempts = 16;
+
+std::filesystem::path temporaryName(const std::filesystem::path& directory) {
+    std::random_device source;
+    std::array<std::uint32_t, 4> words{};
+    for (auto& word : words) {
+        word = static_cast<std::uint32_t>(source());
+    }
+
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string name = "bale-tmp-";
+    for (std::uint32_t word : words) {
+        for (int shift = 28; shift >= 0; shift -= 4) {
+            name.push_back(digits[(word >> shift) & 0xF]);
+        }
+    }
+    return directory / name;
+}
+
+Result<std::filesystem::path> temporaryDirectory() {
+    std::error_code error;
+    auto directory = std::filesystem::temp_directory_path(error);
+    if (error) {
+        return tl::unexpected<Error>(Error{
+            .kind = ErrorKind::Io,
+            .what = "cannot locate a temporary directory",
+            .systemCode = error.value(),
+        });
+    }
+    return directory;
+}
+
 }
 
 File::File(File&& other) noexcept :
-    handle_(std::exchange(other.handle_, invalidHandle)), appendOnly_(other.appendOnly_) {
+    handle_(std::exchange(other.handle_, invalidHandle)), appendOnly_(other.appendOnly_),
+    seekable_(other.seekable_) {
 }
 
 File& File::operator=(File&& other) noexcept {
@@ -46,6 +93,7 @@ File& File::operator=(File&& other) noexcept {
         close();
         handle_ = std::exchange(other.handle_, invalidHandle);
         appendOnly_ = other.appendOnly_;
+        seekable_ = other.seekable_;
     }
     return *this;
 }
@@ -85,7 +133,7 @@ Result<File> File::openRead(const std::filesystem::path& path) {
     if (handle == INVALID_HANDLE_VALUE) {
         return systemFailure("cannot open file for reading");
     }
-    return File(handle);
+    return File(handle, false, seekableHandle(handle));
 }
 
 Result<File> File::openReadWrite(const std::filesystem::path& path) {
@@ -186,6 +234,75 @@ Result<File> File::createNew(const std::filesystem::path& path) {
     return File(handle);
 }
 
+Result<File> File::createTemporary() {
+    auto directory = temporaryDirectory();
+    if (!directory) {
+        return tl::unexpected<Error>(directory.error());
+    }
+
+    for (std::uint32_t attempt = 0; attempt < temporaryNameAttempts; ++attempt) {
+        auto candidate = temporaryName(*directory);
+        HANDLE handle = CreateFileW(
+            candidate.c_str(),
+            GENERIC_READ | GENERIC_WRITE | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            nullptr,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+            nullptr
+        );
+        if (handle != INVALID_HANDLE_VALUE) {
+            return File(handle);
+        }
+        if (GetLastError() != ERROR_FILE_EXISTS) {
+            return systemFailure("cannot create a temporary file");
+        }
+    }
+    return fail(ErrorKind::Io, "cannot create a temporary file");
+}
+
+Result<File> File::openStandardInput() {
+    HANDLE source = GetStdHandle(STD_INPUT_HANDLE);
+    if (source == nullptr || source == INVALID_HANDLE_VALUE) {
+        return fail(ErrorKind::Io, "standard input is not available");
+    }
+
+    HANDLE copy = INVALID_HANDLE_VALUE;
+    if (!DuplicateHandle(
+            GetCurrentProcess(),
+            source,
+            GetCurrentProcess(),
+            &copy,
+            0,
+            FALSE,
+            DUPLICATE_SAME_ACCESS
+        )) {
+        return systemFailure("cannot duplicate standard input");
+    }
+    return File(copy, false, seekableHandle(copy));
+}
+
+Result<File> File::openStandardOutput() {
+    HANDLE source = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (source == nullptr || source == INVALID_HANDLE_VALUE) {
+        return fail(ErrorKind::Io, "standard output is not available");
+    }
+
+    HANDLE copy = INVALID_HANDLE_VALUE;
+    if (!DuplicateHandle(
+            GetCurrentProcess(),
+            source,
+            GetCurrentProcess(),
+            &copy,
+            0,
+            FALSE,
+            DUPLICATE_SAME_ACCESS
+        )) {
+        return systemFailure("cannot duplicate standard output");
+    }
+    return File(copy, false, seekableHandle(copy));
+}
+
 void File::close() {
     if (handle_ != invalidHandle) {
         CloseHandle(handle_);
@@ -199,10 +316,14 @@ Result<File> File::duplicate() const {
     if (!DuplicateHandle(process, handle_, process, &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
         return systemFailure("cannot duplicate file handle");
     }
-    return File(copy, appendOnly_);
+    return File(copy, appendOnly_, seekable_);
 }
 
 Result<std::uint64_t> File::size() const {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream has no size");
+    }
+
     LARGE_INTEGER size;
     if (!GetFileSizeEx(handle_, &size)) {
         return systemFailure("cannot query file size");
@@ -211,6 +332,10 @@ Result<std::uint64_t> File::size() const {
 }
 
 Result<std::size_t> File::readAt(std::uint64_t offset, std::span<std::byte> out) const {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
+
     OVERLAPPED position{};
     position.Offset = static_cast<DWORD>(offset);
     position.OffsetHigh = static_cast<DWORD>(offset >> 32);
@@ -226,13 +351,34 @@ Result<std::size_t> File::readAt(std::uint64_t offset, std::span<std::byte> out)
     return count;
 }
 
+Result<std::size_t> File::readSome(std::span<std::byte> out) {
+    if (out.empty()) {
+        return 0;
+    }
+
+    auto request = static_cast<DWORD>(std::min<std::size_t>(out.size(), MAXDWORD));
+    DWORD count = 0;
+    if (!ReadFile(handle_, out.data(), request, &count, nullptr)) {
+        const DWORD failure = GetLastError();
+        if (failure == ERROR_HANDLE_EOF || failure == ERROR_BROKEN_PIPE ||
+            failure == ERROR_PIPE_NOT_CONNECTED) {
+            return 0;
+        }
+        return systemFailure("read failed");
+    }
+    return count;
+}
+
 Result<void> File::append(std::span<const std::byte> data) {
     // NOTE: positional reads leave the file pointer alone on Windows but move
     // NOTE: it on Wine, so an append that trusts the pointer can land mid-file
-    // NOTE: after interleaved reads (parity emission hit this). Seek explicitly.
-    LARGE_INTEGER end{};
-    if (!SetFilePointerEx(handle_, end, nullptr, FILE_END)) {
-        return systemFailure("cannot seek to the end of the file");
+    // NOTE: after interleaved reads (parity emission hit this). Seek explicitly
+    // NOTE: when the handle supports it; pipes have no end to seek to.
+    if (seekable_) {
+        LARGE_INTEGER end{};
+        if (!SetFilePointerEx(handle_, end, nullptr, FILE_END)) {
+            return systemFailure("cannot seek to the end of the file");
+        }
     }
     while (!data.empty()) {
         auto request = static_cast<DWORD>(std::min<std::size_t>(data.size(), MAXDWORD));
@@ -249,6 +395,9 @@ Result<void> File::append(std::span<const std::byte> data) {
 Result<void> File::writeAt(std::uint64_t offset, std::span<const std::byte> data) {
     if (appendOnly_) {
         return fail(ErrorKind::Unsupported, "file is open for appending only");
+    }
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
     }
 
     auto position = offset;
@@ -275,6 +424,9 @@ Result<void> File::writeAt(std::uint64_t offset, std::span<const std::byte> data
 }
 
 Result<void> File::truncate(std::uint64_t size) {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
     if (size > static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())) {
         return fail(ErrorKind::Io, "file size exceeds platform limit", size);
     }
@@ -286,7 +438,21 @@ Result<void> File::truncate(std::uint64_t size) {
     return {};
 }
 
+Result<void> File::rewind() {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
+    LARGE_INTEGER start{};
+    if (!SetFilePointerEx(handle_, start, nullptr, FILE_BEGIN)) {
+        return systemFailure("cannot rewind file");
+    }
+    return {};
+}
+
 Result<void> File::sync() {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
     if (!FlushFileBuffers(handle_)) {
         return systemFailure("flush failed");
     }
@@ -304,7 +470,7 @@ Result<File> File::openRead(const std::filesystem::path& path) {
     if (fd < 0) {
         return systemFailure("cannot open file for reading");
     }
-    return File(fd);
+    return File(fd, false, seekableHandle(fd));
 }
 
 Result<File> File::openReadWrite(const std::filesystem::path& path) {
@@ -386,6 +552,51 @@ Result<File> File::createNew(const std::filesystem::path& path) {
     return File(fd);
 }
 
+Result<File> File::createTemporary() {
+    auto directory = temporaryDirectory();
+    if (!directory) {
+        return tl::unexpected<Error>(directory.error());
+    }
+
+    for (std::uint32_t attempt = 0; attempt < temporaryNameAttempts; ++attempt) {
+        auto candidate = temporaryName(*directory);
+        int fd = -1;
+        do {
+            fd = ::open(candidate.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        } while (fd < 0 && errno == EINTR);
+
+        if (fd < 0) {
+            if (errno == EEXIST) {
+                continue;
+            }
+            return systemFailure("cannot create a temporary file");
+        }
+        if (::unlink(candidate.c_str()) != 0) {
+            auto failure = systemFailure("cannot unlink temporary file");
+            ::close(fd);
+            return failure;
+        }
+        return File(fd);
+    }
+    return fail(ErrorKind::Io, "cannot create a temporary file");
+}
+
+Result<File> File::openStandardInput() {
+    int copy = ::fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0) {
+        return systemFailure("cannot duplicate standard input");
+    }
+    return File(copy, false, seekableHandle(copy));
+}
+
+Result<File> File::openStandardOutput() {
+    int copy = ::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0) {
+        return systemFailure("cannot duplicate standard output");
+    }
+    return File(copy, false, seekableHandle(copy));
+}
+
 void File::close() {
     if (handle_ != invalidHandle) {
         ::close(handle_);
@@ -398,10 +609,14 @@ Result<File> File::duplicate() const {
     if (fd < 0) {
         return systemFailure("cannot duplicate file handle");
     }
-    return File(fd, appendOnly_);
+    return File(fd, appendOnly_, seekable_);
 }
 
 Result<std::uint64_t> File::size() const {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream has no size");
+    }
+
     struct stat status{};
     if (::fstat(handle_, &status) != 0) {
         return systemFailure("cannot query file size");
@@ -410,6 +625,10 @@ Result<std::uint64_t> File::size() const {
 }
 
 Result<std::size_t> File::readAt(std::uint64_t offset, std::span<std::byte> out) const {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
+
     auto position = checkedCast<off_t>(offset);
     if (!position) {
         return fail(ErrorKind::Io, "read offset exceeds platform limit", offset);
@@ -422,6 +641,22 @@ Result<std::size_t> File::readAt(std::uint64_t offset, std::span<std::byte> out)
 
     if (count < 0) {
         return systemFailure("read failed", offset);
+    }
+    return static_cast<std::size_t>(count);
+}
+
+Result<std::size_t> File::readSome(std::span<std::byte> out) {
+    if (out.empty()) {
+        return 0;
+    }
+
+    ssize_t count = -1;
+    do {
+        count = ::read(handle_, out.data(), out.size());
+    } while (count < 0 && errno == EINTR);
+
+    if (count < 0) {
+        return systemFailure("read failed");
     }
     return static_cast<std::size_t>(count);
 }
@@ -444,6 +679,9 @@ Result<void> File::append(std::span<const std::byte> data) {
 Result<void> File::writeAt(std::uint64_t offset, std::span<const std::byte> data) {
     if (appendOnly_) {
         return fail(ErrorKind::Unsupported, "file is open for appending only");
+    }
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
     }
 
     auto position = offset;
@@ -468,6 +706,9 @@ Result<void> File::writeAt(std::uint64_t offset, std::span<const std::byte> data
 }
 
 Result<void> File::truncate(std::uint64_t size) {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
     auto length = checkedCast<off_t>(size);
     if (!length) {
         return fail(ErrorKind::Io, "file size exceeds platform limit", size);
@@ -481,7 +722,20 @@ Result<void> File::truncate(std::uint64_t size) {
     return {};
 }
 
+Result<void> File::rewind() {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
+    if (::lseek(handle_, 0, SEEK_SET) < 0) {
+        return systemFailure("cannot rewind file");
+    }
+    return {};
+}
+
 Result<void> File::sync() {
+    if (!seekable_) {
+        return fail(ErrorKind::Unsupported, "stream is not seekable");
+    }
 #ifdef __APPLE__
     // NOTE: plain fsync on macOS does not force the drive cache; F_FULLFSYNC does.
     if (::fcntl(handle_, F_FULLFSYNC) == 0) {
