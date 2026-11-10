@@ -40,6 +40,7 @@ add_executable(bale_tests
     crypto/kdf_test.cpp
     crypto/secrets_test.cpp
     crypto/slots_test.cpp
+    extract/entry_filter_test.cpp
     extract/extractor_test.cpp
     format/envelope_test.cpp
     format/tlv_test.cpp
@@ -64,6 +65,8 @@ add_executable(bale_tests
     formats/tar/header_test.cpp
     formats/tar/reader_test.cpp
     formats/tar/writer_test.cpp
+    formats/udf/reader_test.cpp
+    formats/udf/refuse_test.cpp
     formats/sevenzip/reader_test.cpp
     formats/sevenzip/writer_test.cpp
     formats/sevenzip/bcj_test.cpp
@@ -105,6 +108,7 @@ target_link_libraries(bale_tests PRIVATE
     bale_formats_cab
     bale_formats_cpio
     bale_formats_rpm
+    bale_formats_udf
     bale_formats_wim
     bale_brotli
     bale_bz2

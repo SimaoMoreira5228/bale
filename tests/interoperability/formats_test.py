@@ -15,6 +15,7 @@ def main():
             formats[columns[0]] = columns[1:]
 
     iso = formats.get("iso", [])
+    udf = formats.get("udf", [])
     sevenzip = formats.get("7z", [])
     wim = formats.get("wim", [])
     if len(iso) != 5 or iso[:4] != ["yes", "yes", "yes", "no"]:
@@ -22,6 +23,12 @@ def main():
         return 1
     if "Rock Ridge" not in iso[4] or "El Torito" not in iso[4]:
         print("formats must describe ISO support", file=sys.stderr)
+        return 1
+    if len(udf) != 5 or udf[:4] != ["yes", "yes", "yes", "no"]:
+        print("formats must report UDF as readable but not creatable", file=sys.stderr)
+        return 1
+    if "1.02/2.01" not in udf[4] or "metadata partitions" not in udf[4]:
+        print("formats must describe supported and unsupported UDF features", file=sys.stderr)
         return 1
     if len(sevenzip) != 5 or "main-codec+BCJ chain" not in sevenzip[4]:
         print("formats must report 7z BCJ filter chains", file=sys.stderr)

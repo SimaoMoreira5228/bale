@@ -31,6 +31,12 @@ EXIT_ALREADY_EXISTS = 10
 
 BALE = Path(sys.argv[1]).resolve()
 REFERENCE = Path(__file__).resolve().parents[2] / "tools" / "reference" / "bale_reference.py"
+UDF_BRIDGE = (
+    Path(__file__).resolve().parents[2] / "tests" / "formats" / "udf" / "data" / "bridge.udf"
+)
+UDF_EMPTY = (
+    Path(__file__).resolve().parents[2] / "tests" / "formats" / "udf" / "data" / "empty.udf"
+)
 failures = []
 
 
@@ -1091,6 +1097,120 @@ def test_json_output(work, source):
     )
 
 
+def test_udf(work):
+    listed = run("list", UDF_BRIDGE, cwd=work)
+    expect_exit("udf list", listed, EXIT_OK)
+    check("udf names", "docs/random.bin" in listed.stdout, listed.stdout)
+    check("udf unicode", "café.txt" in listed.stdout, listed.stdout)
+
+    tested = run("test", UDF_BRIDGE, cwd=work)
+    expect_exit("udf test", tested, EXIT_OK)
+    check("udf test count", "ok: 9 entries" in tested.stdout, tested.stdout)
+
+    info = run("info", UDF_BRIDGE, "--json", cwd=work)
+    expect_exit("udf info", info, EXIT_OK)
+    check("udf info format", json.loads(info.stdout)["format"] == "udf", info.stdout)
+
+    listed_json = run("list", UDF_BRIDGE, "--json", cwd=work)
+    expect_exit("udf json list", listed_json, EXIT_OK)
+    entries = {item["path"]: item for item in json.loads(listed_json.stdout)}
+    check("udf json size", entries["docs/random.bin"]["size"] == 5000, listed_json.stdout)
+    check("udf json kind", entries["docs"]["kind"] == "directory", listed_json.stdout)
+
+    output = work / "udf-out"
+    expect_exit("udf extract", run("extract", UDF_BRIDGE, "-o", output, cwd=work), EXIT_OK)
+    check("udf hello", (output / "hello.txt").read_bytes() == b"hello udf\n", "content differs")
+    check("udf nested", (output / "docs" / "notes.txt").read_bytes() == b"nested\n", "content differs")
+    check("udf unicode content", (output / "café.txt").read_bytes() == b"latin\n", "content differs")
+    big = (output / "big.bin").read_bytes()
+    check("udf big", len(big) == 204800 and big[:256] == bytes(range(256)), "content differs")
+
+    converted = work / "udf.tar"
+    expect_exit(
+        "udf convert",
+        run("convert", UDF_BRIDGE, converted, "--format", "tar", cwd=work),
+        EXIT_OK,
+    )
+    with tarfile.open(converted, mode="r:") as archive:
+        check("udf converted member", "docs/random.bin" in archive.getnames(), "missing member")
+
+    empty = run("list", UDF_EMPTY, cwd=work)
+    expect_exit("udf empty list", empty, EXIT_OK)
+    check("udf empty output", empty.stdout.strip() == "", empty.stdout)
+
+
+def files_under(root):
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+
+def test_extraction_filters(work, source):
+    archives = {
+        "bale": work / "filter.bale",
+        "tar": work / "filter.tar",
+        "zip": work / "filter.zip",
+    }
+    for name, archive in archives.items():
+        expect_exit(
+            f"filter create {name}",
+            run("create", archive, source, cwd=work),
+            EXIT_OK,
+        )
+
+    for name, archive in archives.items():
+        included = work / f"filter-{name}-include"
+        expect_exit(
+            f"filter include {name}",
+            run("extract", archive, "-o", included, "--include", "docs", cwd=work),
+            EXIT_OK,
+        )
+        check(
+            f"filter include files {name}",
+            files_under(included) == ["docs/deep/copy.bin", "docs/deep/random.bin", "docs/notes.md"],
+            str(files_under(included)),
+        )
+
+        excluded = work / f"filter-{name}-exclude"
+        expect_exit(
+            f"filter exclude {name}",
+            run("extract", archive, "-o", excluded, "--exclude", "docs", cwd=work),
+            EXIT_OK,
+        )
+        kept = files_under(excluded)
+        check(f"filter exclude files {name}", "hello.txt" in kept, str(kept))
+        check(f"filter exclude subtree {name}", not any(p.startswith("docs/") for p in kept), str(kept))
+
+        globbed = work / f"filter-{name}-glob"
+        expect_exit(
+            f"filter glob {name}",
+            run(
+                "extract",
+                archive,
+                "-o",
+                globbed,
+                "--include",
+                "docs/deep/*.bin",
+                cwd=work,
+            ),
+            EXIT_OK,
+        )
+        check(
+            f"filter glob files {name}",
+            files_under(globbed) == ["docs/deep/copy.bin", "docs/deep/random.bin"],
+            str(files_under(globbed)),
+        )
+
+    empty = run(
+        "extract",
+        archives["bale"],
+        "-o",
+        work / "filter-empty",
+        "--include",
+        "",
+        cwd=work,
+    )
+    expect_exit("filter empty pattern", empty, EXIT_USAGE)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="bale-cli-") as directory:
         work = Path(directory)
@@ -1116,6 +1236,8 @@ def main():
             lambda: test_standard_streams(work, source),
             lambda: test_inspect(work, source),
             lambda: test_json_output(work, source),
+            lambda: test_udf(work),
+            lambda: test_extraction_filters(work, source),
         ]
         for index, run_check in enumerate(checks):
             try:

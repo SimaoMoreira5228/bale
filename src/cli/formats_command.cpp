@@ -186,6 +186,20 @@ constexpr std::array capabilities{
         .notes = "read-only; stored and lzx resources, multi-image via --image; no xpress or lzms",
     },
     Capability{
+        .format = "udf",
+        .list = true,
+        .test = true,
+        .extract = true,
+        .create = false,
+        .append = false,
+        .encryptRead = false,
+        .encryptWrite = false,
+        .splitVolumes = false,
+        .solid = false,
+        .notes = "read-only; UDF 1.02/2.01 with type 1 partitions and 2048-byte blocks; no VAT, "
+                 "sparable or metadata partitions",
+    },
+    Capability{
         .format = "iso",
         .list = true,
         .test = true,

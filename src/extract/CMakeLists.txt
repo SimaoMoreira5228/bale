@@ -1,4 +1,5 @@
 add_library(bale_extract STATIC
+    entry_filter.cpp
     extractor.cpp
     extractor_posix.cpp
     extractor_windows.cpp

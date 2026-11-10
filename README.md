@@ -1,6 +1,6 @@
 # bale
 
-bale is two things that share one engine. It's an archive format of its own, built around content addressing, append-only snapshots and strict framing. It's also an archiver that reads and writes the formats you already have, ZIP, 7z and TAR (plain, gzip or zstd, plus reads of xz and bzip2) for now, with more on the way.
+bale is two things that share one engine. It's an archive format of its own, built around content addressing, append-only snapshots and strict framing. It's also an archiver that reads and writes the formats you already have, ZIP, 7z and TAR (plain, gzip or zstd). It reads a longer tail without writing it: xz, bzip2, gzip and zstd streams, AR, CPIO, RPM, CAB, WIM, ISO9660 and UDF, with more on the way.
 
 It's early. The native format isn't frozen: `bale create` writes `.bale` files so the design can be tested, but a later build may not read them. Native archives use deduplicated, BLAKE3-verified chunks, compressed with zstd, LZ4, LZMA2 or Brotli unless a chunk would come out bigger, in which case it's stored as is.
 
@@ -25,15 +25,20 @@ bale list --long backup.tar
 bale list backup.bale --json
 bale test archive.zip
 bale extract backup.tar -o restored
+bale extract backup.bale -o docs-only --include docs
 bale formats
 bale formats --json
 ```
 
 `extract` never writes outside the output directory. Paths with `..`, absolute paths, drive letters and Windows device names are refused. So are symlinks, unless you pass `--allow-symlinks`, and then only links that stay inside the output get created. Existing files are left alone unless you ask for `--replace` or `--skip-existing`. Every file is written to a temporary name first. It only moves into place once all of it is written and, if the format has a checksum, the checksum matches. A corrupt entry never shows up half-written under its real name.
 
+`--include` and `--exclude` take repeatable globs. `*` and `?` stop at `/`, `**` crosses it, and a plain name like `docs` also covers its whole subtree. Excludes win over includes. Directories that are only needed as parents are created implicitly, so `--include 'docs/*.txt'` leaves you with `docs/` and the matching files without extracting the directory entry itself. The summary counts filtered entries separately from skipped and failed ones.
+
 `create` and `update` take a preset: `fast`, `balanced` (the default), `small`, `restore-fast` or `portable`. `fast` and `restore-fast` use LZ4, which won both create and extract time against zstd in every measured group, at the cost of archives a fifth to over half bigger. The others are zstd at different levels. `small` is zstd:19 on purpose: LZMA2 was measured against it and lost (see `bench/results/2026-10-19-xeon-e5-2690v3-lzma2`), saving under 2% on mixed data while extracting several times slower, so LZMA2 stays opt-in. Brotli was measured the same way (see `bench/results/2026-10-19-xeon-e5-2690v3-brotli`): it does compress more than zstd:19 at quality 11 (notably source and structured data) but gives back only 0.2 of 14.5 MiB on mixed data for 8-9x slower creation, so Brotli stays opt-in too. The names describe what you're after, not a guarantee that a preset wins on your data. If you want to experiment, `--codec raw|zstd|lz4|lzma2|brotli` and `--level N` (zstd 1-22, lz4 0-12, lzma2 0-9, brotli 0-11) pick the settings directly. Whatever you choose gets written into the snapshot, and `bale info` shows it back to you. Chunks are hashed and compressed on `--threads N` workers (default: one per CPU, at most 8); the archive comes out the same for any thread count apart from the recorded worker count. Chunking stays fixed at 1 MiB unless you pass `--chunking cdc`. Then cut points come from the file bytes, so inserting a byte near the start stops shifting every chunk after it. That costs roughly half the create speed and twice the create-time memory, and it only pays off on data with big shifted repeats: 56% smaller on the bench corpus's repeated group, no change anywhere else. The default 256K/1M/4M min/target/max triple is tuned for that trade; `--chunk-min`, `--chunk-target` and `--chunk-max` move it if your data wants bigger chunks.
 
 `create` picks the format from the archive name (`.bale`, `.zip`, `.7z`, `.tar`, `.tar.gz` or `.tgz`, `.tar.zst` or `.tzst`); `--format` overrides it. ZIP entries are deflated unless deflate doesn't shrink them, in which case they're stored: entries up to 1 MiB are compressed in memory and compared exactly, larger ones decide on their first MiB. ZIP64 records only appear when sizes, offsets or the entry count need them. TAR output is POSIX ustar with pax headers only for long or non-ASCII names, big sizes and sub-second times. 7z output defaults to one solid LZMA2 block and takes `--codec copy|lzma1|lzma2|deflate|bzip2`, `--level` per codec and `--solid` or `--no-solid`. Output for the same tree is byte-identical across runs: entries are sorted and owner names are left out. `--level` takes 0-9 for zip (0 stores everything), 1-9 for tar.gz and 1-22 for tar.zst; presets, codecs, threads and chunk sizes only apply to `.bale`. `convert` rewrites a bale, ZIP, 7z or TAR archive entry by entry into any of those formats without unpacking it to disk.
+
+Read-only support covers gzip, zstd, xz and bzip2 streams, AR, CPIO, RPM, CAB, WIM, ISO9660 with Rock Ridge, Joliet and El Torito, and UDF. UDF reads 1.02 and 2.01 images with 2048-byte blocks and type 1 partitions; VAT, sparable and metadata partitions are refused instead of guessed at. `bale formats` prints the current matrix and `bale formats --json` has the machine-readable one.
 
 `update` adds a new snapshot from the directory you pass. The snapshot becomes the archive's visible contents, and chunks already in the archive are reused when their contents match. For `.7z` archives, which have no appendable generation model, `update` instead rewrites the archive with the old entries and the directory merged, sorted, directory files winning name collisions.
 
@@ -130,7 +135,7 @@ src/checksum   CRC-32, CRC32C and domain-separated BLAKE3
 src/codecs     DEFLATE, zstd, LZ4 frame, LZMA2, xz and brotli encoders and decoders
 src/format     native wire format: ULEB128, canonical TLV, superblock, records, footer
 src/archive    native archive: chunk, manifest, index and commit schemas, writer, reader
-src/formats    ZIP, 7z, TAR, gzip and zstd readers and writers, format detection
+src/formats    ZIP, 7z, TAR, gzip, zstd, xz, bzip2, AR, CPIO, RPM, CAB, WIM, ISO9660 and UDF readers and writers, format detection
 src/security   archive path rules, case-fold collisions, resource budgets
 src/extract    directory-relative extraction with atomic staging
 src/cli        the bale command

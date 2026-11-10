@@ -84,6 +84,8 @@ commands:
       --image <n>             wim image index (default: bootable image, else image 1)
       --replace               replace existing regular files
       --skip-existing         keep existing files and skip those entries
+      --include <glob>        only extract matching paths; a plain directory also takes its subtree
+      --exclude <glob>        skip matching paths, wins over --include; * and ? stop at /, ** crosses
       --allow-symlinks        create symlinks whose target stays inside the output
       --sync                  flush every file to disk before moving it into place
       --key-file <path>       recipient secret keys for encrypted archives
@@ -967,6 +969,21 @@ int runExtract(std::span<const std::string_view> arguments) {
         }
         if (argument == "--allow-symlinks") {
             policy.symlinks = bale::SymlinkPolicy::AllowContained;
+            continue;
+        }
+        if (argument == "--include" || argument == "--exclude") {
+            if (index + 1 == arguments.size()) {
+                return usageError("--include and --exclude need a pattern");
+            }
+            ++index;
+            if (arguments[index].empty()) {
+                return usageError("--include and --exclude patterns must not be empty");
+            }
+            if (argument == "--include") {
+                policy.includes.emplace_back(arguments[index]);
+            } else {
+                policy.excludes.emplace_back(arguments[index]);
+            }
             continue;
         }
         if (argument == "--sync") {

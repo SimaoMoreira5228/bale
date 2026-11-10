@@ -4,6 +4,7 @@
 #include "cli/filesystem_path.hpp"
 #include "cli/terminal_text.hpp"
 #include "cli/unlock.hpp"
+#include "extract/entry_filter.hpp"
 #include "formats/ar/reader.hpp"
 #include "formats/cab/reader.hpp"
 #include "formats/compressed/stream.hpp"
@@ -12,6 +13,7 @@
 #include "formats/rpm/reader.hpp"
 #include "formats/sevenzip/reader.hpp"
 #include "formats/tar/reader.hpp"
+#include "formats/udf/reader.hpp"
 #include "formats/wim/reader.hpp"
 #include "formats/zip/reader.hpp"
 #include "security/archive_path.hpp"
@@ -37,9 +39,17 @@ constexpr std::int64_t nanosecondsPerSecond = 1'000'000'000;
 struct Tally {
     std::uint64_t extracted = 0;
     std::uint64_t skipped = 0;
+    std::uint64_t filtered = 0;
     std::uint64_t failed = 0;
     ExitCode firstFailure = ExitCode::Ok;
 };
+
+EntryResult filteredEntry() {
+    return EntryResult{
+        .outcome = EntryOutcome::Filtered,
+        .reason = {},
+    };
+}
 
 class Session {
   public:
@@ -50,7 +60,8 @@ class Session {
         PathPolicy pathPolicy
     ) :
         extractor_(std::move(extractor)), destination_(destination), limits_(policy.limits),
-        pathPolicy_(pathPolicy), scratch_(extractChunkSize) {
+        pathPolicy_(pathPolicy), scratch_(extractChunkSize),
+        filter_(policy.includes, policy.excludes) {
     }
 
     [[nodiscard]] Extractor& extractor() {
@@ -59,6 +70,10 @@ class Session {
 
     [[nodiscard]] std::span<std::byte> scratch() {
         return scratch_;
+    }
+
+    [[nodiscard]] bool selected(std::string_view path) const {
+        return filter_.selected(path);
     }
 
     [[nodiscard]] Result<ArchivePath> path(std::string_view raw) {
@@ -92,6 +107,10 @@ class Session {
             );
             return;
         }
+        if (result->outcome == EntryOutcome::Filtered) {
+            ++tally_.filtered;
+            return;
+        }
         ++tally_.extracted;
     }
 
@@ -115,9 +134,10 @@ class Session {
         }
 
         std::println(
-            "extracted {}, skipped {}, failed {}",
+            "extracted {}, skipped {}, filtered {}, failed {}",
             tally_.extracted,
             tally_.skipped,
+            tally_.filtered,
             tally_.failed
         );
         return tally_.firstFailure;
@@ -129,6 +149,7 @@ class Session {
     Limits limits_;
     PathPolicy pathPolicy_;
     std::vector<std::byte> scratch_;
+    EntryFilter filter_;
     std::string path_;
     std::string link_;
     std::string linkTarget_;
@@ -188,6 +209,9 @@ extractTarEntry(Session& session, tar::Reader& reader, const tar::Entry& entry) 
     if (!path) {
         return tl::unexpected<Error>(path.error());
     }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
 
     EntryMetadata metadata{
         .mode = entry.mode,
@@ -206,6 +230,9 @@ extractTarEntry(Session& session, tar::Reader& reader, const tar::Entry& entry) 
         auto target = session.linkPath(entry.linkTarget);
         if (!target) {
             return tl::unexpected<Error>(target.error());
+        }
+        if (!session.selected(target->path)) {
+            return filteredEntry();
         }
         return session.extractor().createHardLink(*path, *target);
     }
@@ -266,6 +293,10 @@ ExitCode extractSingleFile(std::string_view argument, OpenedArchive archive, Ses
         session.fail(argument, path.error());
         return session.finish();
     }
+    if (!session.selected(path->path)) {
+        session.record(path->path, filteredEntry());
+        return session.finish();
+    }
 
     EntryMetadata metadata;
     const auto* header = stream->gzipHeader();
@@ -295,6 +326,9 @@ ExitCode extractSingleFile(std::string_view argument, OpenedArchive archive, Ses
     auto path = session.path(name);
     if (!path) {
         return tl::unexpected<Error>(path.error());
+    }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
     }
 
     EntryMetadata metadata{
@@ -371,6 +405,9 @@ extractSevenZipEntry(Session& session, sevenzip::Reader& reader, const sevenzip:
     if (!path) {
         return tl::unexpected<Error>(path.error());
     }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
 
     EntryMetadata metadata{
         .mode = entry.mode,
@@ -424,6 +461,9 @@ extractArEntry(Session& session, ar::Reader& reader, const ar::Entry& entry) {
     if (!path) {
         return tl::unexpected<Error>(path.error());
     }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
 
     EntryMetadata metadata{
         .mode = entry.mode,
@@ -455,6 +495,9 @@ extractCpioEntry(Session& session, cpio::Reader& reader, const cpio::Entry& entr
     auto path = session.path(entry.name);
     if (!path) {
         return tl::unexpected<Error>(path.error());
+    }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
     }
 
     EntryMetadata metadata{
@@ -488,6 +531,9 @@ extractCpioEntry(Session& session, cpio::Reader& reader, const cpio::Entry& entr
         auto target = session.linkPath(entry.linkTarget);
         if (!target) {
             return tl::unexpected<Error>(target.error());
+        }
+        if (!session.selected(target->path)) {
+            return filteredEntry();
         }
         return session.extractor().createHardLink(*path, *target);
     }
@@ -548,6 +594,9 @@ extractRpmEntry(Session& session, rpm::Reader& reader, const rpm::Entry& entry) 
     if (!path) {
         return tl::unexpected<Error>(path.error());
     }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
 
     EntryMetadata metadata{
         .mode = entry.mode,
@@ -580,6 +629,9 @@ extractRpmEntry(Session& session, rpm::Reader& reader, const rpm::Entry& entry) 
         auto target = session.linkPath(entry.linkTarget);
         if (!target) {
             return tl::unexpected<Error>(target.error());
+        }
+        if (!session.selected(target->path)) {
+            return filteredEntry();
         }
         return session.extractor().createHardLink(*path, *target);
     }
@@ -641,6 +693,9 @@ extractIsoEntry(Session& session, iso::Reader& reader, const iso::Entry& entry) 
     if (!path) {
         return tl::unexpected<Error>(path.error());
     }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
 
     EntryMetadata metadata{
         .mode = entry.mode,
@@ -692,10 +747,72 @@ ExitCode extractIso(std::string_view argument, File file, Session& session) {
 }
 
 [[nodiscard]] Result<EntryResult>
+extractUdfEntry(Session& session, udf::Reader& reader, const udf::Entry& entry) {
+    auto path = session.path(entry.name);
+    if (!path) {
+        return tl::unexpected<Error>(path.error());
+    }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
+
+    EntryMetadata metadata{
+        .mode = entry.mode,
+        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+    };
+    switch (entry.kind) {
+    case udf::EntryKind::Directory:
+        return session.extractor().createDirectory(*path, metadata);
+    case udf::EntryKind::Regular:
+        return writeFile(session, *path, metadata, [&](auto&& sink) {
+            return reader.streamEntry(entry, session.scratch(), sink);
+        });
+    case udf::EntryKind::Symlink:
+        return session.extractor().createSymlink(*path, entry.linkTarget, metadata);
+    case udf::EntryKind::CharDevice:
+        return session.extractor().skipOrRefuseSpecialFile(*path, SpecialFileKind::CharacterDevice);
+    case udf::EntryKind::BlockDevice:
+        return session.extractor().skipOrRefuseSpecialFile(*path, SpecialFileKind::BlockDevice);
+    case udf::EntryKind::Fifo:
+        return session.extractor().skipOrRefuseSpecialFile(*path, SpecialFileKind::Fifo);
+    case udf::EntryKind::Socket:
+        return session.extractor().skipOrRefuseSpecialFile(*path, SpecialFileKind::Socket);
+    case udf::EntryKind::Other:
+        return EntryResult{
+            .outcome = EntryOutcome::Skipped,
+            .reason = "unknown udf entry type",
+        };
+    }
+    return EntryResult{
+        .outcome = EntryOutcome::Skipped,
+        .reason = "unknown udf entry type",
+    };
+}
+
+ExitCode extractUdf(std::string_view argument, File file, Session& session) {
+    auto reader = udf::Reader::open(std::move(file));
+    if (!reader) {
+        return reportFailure(argument, reader.error());
+    }
+
+    for (const auto& entry : reader->entries()) {
+        auto result = extractUdfEntry(session, *reader, entry);
+        session.record(entry.name, result);
+        if (!result && result.error().kind == ErrorKind::LimitExceeded) {
+            return session.finish();
+        }
+    }
+    return session.finish();
+}
+
+[[nodiscard]] Result<EntryResult>
 extractCabEntry(Session& session, cab::Reader& reader, const cab::Entry& entry) {
     auto path = session.path(entry.name);
     if (!path) {
         return tl::unexpected<Error>(path.error());
+    }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
     }
 
     EntryMetadata metadata{
@@ -732,6 +849,9 @@ extractWimEntry(Session& session, wim::Reader& reader, const wim::Entry& entry) 
     if (!path) {
         return tl::unexpected<Error>(path.error());
     }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
 
     EntryMetadata metadata{
         .mode = entry.mode,
@@ -763,6 +883,9 @@ extractWimEntry(Session& session, wim::Reader& reader, const wim::Entry& entry) 
         auto target = session.linkPath(entry.linkTarget);
         if (!target) {
             return tl::unexpected<Error>(target.error());
+        }
+        if (!session.selected(target->path)) {
+            return filteredEntry();
         }
         return session.extractor().createHardLink(*path, *target);
     }
@@ -817,6 +940,9 @@ extractBaleEntry(Session& session, archive::Reader& reader, const archive::Manif
     if (!path) {
         return tl::unexpected<Error>(path.error());
     }
+    if (!session.selected(path->path)) {
+        return filteredEntry();
+    }
 
     EntryMetadata metadata{
         .mode = entry.mode,
@@ -835,6 +961,9 @@ extractBaleEntry(Session& session, archive::Reader& reader, const archive::Manif
         auto target = session.linkPath(entry.target);
         if (!target) {
             return tl::unexpected<Error>(target.error());
+        }
+        if (!session.selected(target->path)) {
+            return filteredEntry();
         }
         return session.extractor().createHardLink(*path, *target);
     }
@@ -974,6 +1103,9 @@ ExitCode extractArchive(
     }
     if (archive->format.container == Container::Iso) {
         return extractIso(argument, std::move(archive->file), session);
+    }
+    if (archive->format.container == Container::Udf) {
+        return extractUdf(argument, std::move(archive->file), session);
     }
     return reportFailure(
         argument,

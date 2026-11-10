@@ -11,6 +11,7 @@
 #include "formats/rpm/reader.hpp"
 #include "formats/sevenzip/reader.hpp"
 #include "formats/tar/reader.hpp"
+#include "formats/udf/reader.hpp"
 #include "formats/wim/reader.hpp"
 #include "formats/zip/reader.hpp"
 #include "security/archive_path.hpp"
@@ -604,6 +605,56 @@ Result<void> convertIso(Conversion& conversion, File file) {
     return {};
 }
 
+Result<void> convertUdfEntry(Conversion& conversion, udf::Reader& reader, const udf::Entry& entry) {
+    auto path = conversion.path(entry.name);
+    if (!path) {
+        return {};
+    }
+
+    archive::EntryAttributes attributes{
+        .mtimeNanoseconds = joinTime(entry.mtimeSeconds, 0),
+        .mode = maskedMode(entry.mode),
+    };
+    switch (entry.kind) {
+    case udf::EntryKind::Directory:
+        return conversion.output().addDirectory(path->path, attributes);
+    case udf::EntryKind::Regular:
+        return conversion.copyFile(*path, entry.size, attributes, [&](auto&& sink) {
+            return reader.streamEntry(entry, conversion.scratch(), sink);
+        });
+    case udf::EntryKind::Symlink: {
+        if (entry.linkTarget.empty()) {
+            conversion.skip(entry.name, "symlink without a target");
+            return {};
+        }
+        return conversion.output().addSymlink(path->path, entry.linkTarget, attributes);
+    }
+    case udf::EntryKind::CharDevice:
+    case udf::EntryKind::BlockDevice:
+    case udf::EntryKind::Fifo:
+    case udf::EntryKind::Socket:
+    case udf::EntryKind::Other:
+        break;
+    }
+    conversion.skip(entry.name, "special or unknown udf entry");
+    return {};
+}
+
+Result<void> convertUdf(Conversion& conversion, File file) {
+    auto reader = udf::Reader::open(std::move(file));
+    if (!reader) {
+        return tl::unexpected<Error>(reader.error());
+    }
+
+    for (const auto& entry : reader->entries()) {
+        auto converted = convertUdfEntry(conversion, *reader, entry);
+        if (!converted) {
+            return converted;
+        }
+    }
+    return {};
+}
+
 Result<void> convertCabEntry(Conversion& conversion, cab::Reader& reader, const cab::Entry& entry) {
     auto path = conversion.path(entry.name);
     if (!path) {
@@ -814,6 +865,9 @@ Result<OutputSummary> convert(OpenedArchive archive, File file, const ConvertOpt
         break;
     case Container::Iso:
         converted = convertIso(conversion, std::move(archive.file));
+        break;
+    case Container::Udf:
+        converted = convertUdf(conversion, std::move(archive.file));
         break;
     case Container::Wim:
         converted = convertWim(conversion, std::move(archive.file), options.imageIndex);

@@ -10,6 +10,7 @@
 #include "formats/rpm/header.hpp"
 #include "formats/sevenzip/reader.hpp"
 #include "formats/tar/header.hpp"
+#include "formats/udf/header.hpp"
 #include "formats/wim/header.hpp"
 #include "formats/xz/stream.hpp"
 #include "formats/zip/reader.hpp"
@@ -108,6 +109,8 @@ std::string_view name(ArchiveFormat format) {
         return "cab";
     case Container::Iso:
         return "iso";
+    case Container::Udf:
+        return "udf";
     case Container::Wim:
         return "wim";
     case Container::Rpm:
@@ -168,6 +171,9 @@ Result<ArchiveFormat> detectFormat(const File& file) {
     }
     if (wim::looksLikeWim(headBytes)) {
         return ArchiveFormat{.container = Container::Wim};
+    }
+    if (udf::looksLikeUdf(file, *size)) {
+        return ArchiveFormat{.container = Container::Udf};
     }
     if (*size >= iso::minImageSize) {
         std::array<std::byte, 7> probe{};

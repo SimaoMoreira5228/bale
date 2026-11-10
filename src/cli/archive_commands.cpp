@@ -16,6 +16,7 @@
 #include "formats/sevenzip/reader.hpp"
 #include "formats/tar/reader.hpp"
 #include "formats/tar/source.hpp"
+#include "formats/udf/reader.hpp"
 #include "formats/wim/reader.hpp"
 #include "formats/zip/reader.hpp"
 #include "io/file.hpp"
@@ -524,6 +525,46 @@ ExitCode listIso(std::string_view argument, File file, Listing& listing) {
     return ExitCode::Ok;
 }
 
+[[nodiscard]] char udfKind(udf::EntryKind kind) {
+    switch (kind) {
+    case udf::EntryKind::Regular:
+        return '-';
+    case udf::EntryKind::Directory:
+        return 'd';
+    case udf::EntryKind::Symlink:
+        return 'l';
+    case udf::EntryKind::CharDevice:
+        return 'c';
+    case udf::EntryKind::BlockDevice:
+        return 'b';
+    case udf::EntryKind::Fifo:
+        return 'p';
+    case udf::EntryKind::Socket:
+        return 's';
+    case udf::EntryKind::Other:
+        return '?';
+    }
+    return '?';
+}
+
+ExitCode listUdf(std::string_view argument, File file, Listing& listing) {
+    auto reader = udf::Reader::open(std::move(file));
+    if (!reader) {
+        return reportFailure(argument, reader.error());
+    }
+
+    for (const auto& entry : reader->entries()) {
+        listing.row(
+            udfKind(entry.kind),
+            entry.size,
+            civilFromUnix(entry.mtimeSeconds),
+            entry.name,
+            entry.linkTarget
+        );
+    }
+    return ExitCode::Ok;
+}
+
 [[nodiscard]] char baleKind(archive::EntryKind kind) {
     switch (kind) {
     case archive::EntryKind::Regular:
@@ -956,6 +997,45 @@ ExitCode testIso(std::string_view argument, File file) {
     return result;
 }
 
+ExitCode testUdf(std::string_view argument, File file) {
+    auto reader = udf::Reader::open(std::move(file));
+    if (!reader) {
+        return reportFailure(argument, reader.error());
+    }
+
+    std::vector<std::byte> scratch(testChunkSize);
+    auto discard = [](std::span<const std::byte>) -> Result<void> {
+        return {};
+    };
+
+    std::uint64_t failures = 0;
+    ExitCode result = ExitCode::Ok;
+    std::string escaped;
+    for (const auto& entry : reader->entries()) {
+        if (entry.kind != udf::EntryKind::Regular) {
+            continue;
+        }
+
+        auto checked = reader->streamEntry(entry, scratch, discard);
+        if (checked) {
+            continue;
+        }
+
+        ++failures;
+        if (result == ExitCode::Ok) {
+            result = exitCodeFor(checked.error().kind);
+        }
+        reportError(escapeForTerminal(entry.name, escaped), checked.error());
+    }
+
+    if (failures == 0) {
+        std::println("ok: {} entries", reader->entryCount());
+    } else {
+        std::println("{} of {} entries failed", failures, reader->entryCount());
+    }
+    return result;
+}
+
 ExitCode testWim(std::string_view argument, File file, std::uint32_t imageIndex) {
     auto reader = wim::Reader::open(std::move(file), {}, imageIndex);
     if (!reader) {
@@ -1209,6 +1289,8 @@ ExitCode listArchive(std::string_view argument, const ListOptions& options) {
         return listCab(argument, std::move(archive->file), listing);
     case Container::Iso:
         return listIso(argument, std::move(archive->file), listing);
+    case Container::Udf:
+        return listUdf(argument, std::move(archive->file), listing);
     case Container::Wim:
         return listWim(argument, std::move(archive->file), options, listing);
     case Container::Unknown:
@@ -1267,6 +1349,8 @@ ExitCode testArchive(
         return testCab(argument, std::move(archive->file));
     case Container::Iso:
         return testIso(argument, std::move(archive->file));
+    case Container::Udf:
+        return testUdf(argument, std::move(archive->file));
     case Container::Wim:
         return testWim(argument, std::move(archive->file), imageIndex);
     case Container::Unknown:

@@ -23,6 +23,7 @@ set(bale_fuzz_targets
     fuzz_tar
     fuzz_terminal_text
     fuzz_tlv
+    fuzz_udf
     fuzz_wim
     fuzz_xz
     fuzz_zip
@@ -50,6 +51,7 @@ foreach(target IN LISTS bale_fuzz_targets)
         bale_formats_iso
         bale_formats_sevenzip
         bale_formats_tar
+        bale_formats_udf
         bale_formats_wim
         bale_formats_xz
         bale_formats_zip

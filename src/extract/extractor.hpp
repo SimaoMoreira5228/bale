@@ -63,6 +63,8 @@ struct ExtractPolicy {
     bool restoreMtime = true;
     bool restoreSpecialModeBits = false;
     std::uint32_t umask = 0022;
+    std::vector<std::string> includes;
+    std::vector<std::string> excludes;
 };
 
 struct EntryMetadata {
@@ -73,6 +75,7 @@ struct EntryMetadata {
 enum class EntryOutcome : std::uint8_t {
     Extracted,
     Skipped,
+    Filtered,
 };
 
 struct EntryResult {

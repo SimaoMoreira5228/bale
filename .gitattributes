@@ -1,1 +1,3 @@
 tests/formats/ar/data/*.a binary
+tests/formats/udf/data/*.udf binary
+tests/fuzz/corpus/fuzz_udf/* binary
