@@ -450,7 +450,7 @@ Result<VerifyReport> Reader::walkRecords() {
     if (nextIndexed != byOffset_.size()) {
         return fail(ErrorKind::Malformed, "index entry does not point at a record boundary");
     }
-    if (generation + 1 != generations_.size()) {
+    if (generation + 1 != commit_.generation) {
         return fail(ErrorKind::Malformed, "generation footer is missing from the record stream");
     }
     return report;

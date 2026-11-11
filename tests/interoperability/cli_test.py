@@ -176,6 +176,47 @@ def test_native(work, source):
         history.stdout,
     )
 
+    old_listing = run("list", archive, "--generation=1", cwd=work)
+    expect_exit("bale old list", old_listing, EXIT_OK)
+    check(
+        "old snapshot entry",
+        "docs/deep/random.bin" in old_listing.stdout,
+        old_listing.stdout,
+    )
+    check(
+        "new snapshot absent from old listing",
+        "replacement.txt" not in old_listing.stdout,
+        old_listing.stdout,
+    )
+    old_output = work / "native-old.out"
+    expect_exit(
+        "bale old extract",
+        run("extract", archive, "-o", old_output, "--generation", "1", cwd=work),
+        EXIT_OK,
+    )
+    check("old snapshot contents", same_tree(source, old_output), "old snapshot tree differs")
+    expect_exit("bale old test", run("test", archive, "--generation", "1", cwd=work), EXIT_OK)
+    old_info = run("info", archive, "--generation=1", cwd=work)
+    expect_exit("bale old info", old_info, EXIT_OK)
+    check("old snapshot info", "generation: 1" in old_info.stdout, old_info.stdout)
+    old_tar = work / "native-old.tar"
+    expect_exit(
+        "bale old convert",
+        run("convert", archive, old_tar, "--format", "tar", "--generation", "1", cwd=work),
+        EXIT_OK,
+    )
+    check(
+        "old snapshot converted",
+        "docs/deep/random.bin" in tar_members(old_tar, "r:")
+        and "replacement.txt" not in tar_members(old_tar, "r:"),
+        "old snapshot conversion differs",
+    )
+    expect_exit(
+        "missing generation",
+        run("list", archive, "--generation", "3", cwd=work),
+        EXIT_UNSUPPORTED,
+    )
+
     archive_size = archive.stat().st_size
     compacted = work / "compacted.bale"
     expect_exit("bale compact", run("compact", archive, compacted, cwd=work), EXIT_OK)
@@ -1211,6 +1252,44 @@ def test_extraction_filters(work, source):
     expect_exit("filter empty pattern", empty, EXIT_USAGE)
 
 
+def test_equals_options(work, source):
+    archive = work / "equals.bale"
+    expect_exit(
+        "equals create",
+        run("create", archive, source, "--format=bale", "--threads=2", cwd=work),
+        EXIT_OK,
+    )
+    expect_exit("equals test", run("test", archive, cwd=work), EXIT_OK)
+
+    output = work / "equals-out"
+    expect_exit(
+        "equals extract",
+        run(
+            "extract",
+            archive,
+            "--output=" + str(output),
+            "--include=docs",
+            cwd=work,
+        ),
+        EXIT_OK,
+    )
+    check(
+        "equals extract filtered",
+        files_under(output)
+        == ["docs/deep/copy.bin", "docs/deep/random.bin", "docs/notes.md"],
+        str(files_under(output)),
+    )
+
+    zipped = work / "equals.zip"
+    expect_exit(
+        "equals zip",
+        run("create", zipped, source, "--format=zip", "--level=9", cwd=work),
+        EXIT_OK,
+    )
+    with zipfile.ZipFile(zipped) as handle:
+        check("equals zip contents", "hello.txt" in handle.namelist(), "missing entry")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="bale-cli-") as directory:
         work = Path(directory)
@@ -1238,6 +1317,7 @@ def main():
             lambda: test_json_output(work, source),
             lambda: test_udf(work),
             lambda: test_extraction_filters(work, source),
+            lambda: test_equals_options(work, source),
         ]
         for index, run_check in enumerate(checks):
             try:

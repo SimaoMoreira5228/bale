@@ -203,7 +203,8 @@ ExitCode describeNative(
     File file,
     const std::optional<std::string>& keyFile,
     const VerifyKeys& verifyKeys,
-    bool json
+    bool json,
+    std::optional<std::uint64_t> generation
 ) {
     auto reader = archive::Reader::open(std::move(file));
     std::optional<archive::Reader> encrypted;
@@ -228,7 +229,14 @@ ExitCode describeNative(
     } else if (!reader) {
         return reportFailure(argument, reader.error());
     }
-    const archive::Reader& active = encrypted ? *encrypted : *reader;
+    archive::Reader& active = encrypted ? *encrypted : *reader;
+
+    if (generation) {
+        auto selected = active.selectGeneration(*generation);
+        if (!selected) {
+            return reportFailure(argument, selected.error());
+        }
+    }
 
     if (auto signed_ = requireSignatures(active, verifyKeys); !signed_) {
         return reportFailure(argument, signed_.error());
@@ -509,7 +517,8 @@ ExitCode describeArchive(
     std::string_view argument,
     const std::optional<std::string>& keyFile,
     const VerifyKeys& verifyKeys,
-    bool json
+    bool json,
+    std::optional<std::uint64_t> generation
 ) {
     auto archive = openArchive(argument);
     if (!archive) {
@@ -524,9 +533,25 @@ ExitCode describeArchive(
             }
         );
     }
+    if (generation && archive->format.container != Container::Bale) {
+        return reportFailure(
+            argument,
+            Error{
+                .kind = ErrorKind::Malformed,
+                .what = "--generation applies only to bale archives"
+            }
+        );
+    }
 
     if (archive->format.container == Container::Bale) {
-        return describeNative(argument, std::move(archive->file), keyFile, verifyKeys, json);
+        return describeNative(
+            argument,
+            std::move(archive->file),
+            keyFile,
+            verifyKeys,
+            json,
+            generation
+        );
     }
     if (archive->format.container == Container::Wim) {
         return describeWim(argument, std::move(archive->file), json);

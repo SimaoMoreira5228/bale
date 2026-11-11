@@ -62,6 +62,7 @@ struct ListOptions {
     bool detailed = false;
     bool json = false;
     std::uint32_t imageIndex = 0;
+    std::optional<std::uint64_t> generation;
     std::optional<std::string> keyFile;
     VerifyKeys verifyKeys;
 };
@@ -72,7 +73,8 @@ struct ListOptions {
     std::string_view argument,
     const std::optional<std::string>& keyFile = std::nullopt,
     const VerifyKeys& verifyKeys = {},
-    std::uint32_t imageIndex = 0
+    std::uint32_t imageIndex = 0,
+    std::optional<std::uint64_t> generation = std::nullopt
 );
 
 struct CreateOptions {
@@ -136,6 +138,7 @@ struct ConvertOptions {
     int sevenZipLevel = sevenzip::defaultSevenZipLevel;
     bool sevenZipSolid = true;
     std::uint32_t imageIndex = 0;
+    std::optional<std::uint64_t> generation;
 };
 
 [[nodiscard]] ExitCode
@@ -145,7 +148,8 @@ convertArchive(std::string_view input, std::string_view output, const ConvertOpt
     std::string_view argument,
     const std::optional<std::string>& keyFile = std::nullopt,
     const VerifyKeys& verifyKeys = {},
-    bool json = false
+    bool json = false,
+    std::optional<std::uint64_t> generation = std::nullopt
 );
 
 [[nodiscard]] ExitCode historyArchive(
@@ -175,7 +179,8 @@ struct InspectOptions {
     const ExtractPolicy& policy,
     const std::optional<std::string>& keyFile = std::nullopt,
     const VerifyKeys& verifyKeys = {},
-    std::uint32_t imageIndex = 0
+    std::uint32_t imageIndex = 0,
+    std::optional<std::uint64_t> generation = std::nullopt
 );
 
 [[nodiscard]] ExitCode extractArchiveHere(

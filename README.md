@@ -14,6 +14,7 @@ bale create backup.tar.zst ./project --level 19
 bale convert backup.tar.gz backup.bale
 bale update backup.bale ./project
 bale history backup.bale
+bale extract backup.bale -o old-snapshot --generation 1
 bale inspect backup.bale --records
 bale info backup.bale
 bale info backup.bale --json
@@ -46,7 +47,9 @@ Read-only support covers gzip, zstd, xz and bzip2 streams, AR, CPIO, RPM, CAB, W
 
 Earlier snapshots stay in the file. Run `bale history backup.bale` to see their generation numbers
 and commit digests. `*` marks the current snapshot. `compact` writes the current snapshot and its
-referenced chunks to a new archive, leaving the source and its history alone.
+referenced chunks to a new archive, leaving the source and its history alone. Pass
+`--generation <n>` to `list`, `test`, `extract`, `info` or `convert` to work with an older committed snapshot
+instead of the latest one; encrypted archives need a keyslot for that generation's key epoch.
 
 `bale inspect` shows the physical side: the superblock, and every footer with its generation and commit. Add `--records` to list each record's type, sequence number, offsets, lengths, codec and flags while checking its framing. Without the flag it only reads record prefixes, so it stays cheap on big archives; `bale test` is the one that checks content.
 
@@ -93,7 +96,7 @@ Exit codes tell you what went wrong:
 
 ## Building
 
-You need CMake 3.25 or newer, a C++23 compiler (GCC 14+ or Clang 18+), and Ninja if you have it. zlib-ng, zstd, LZ4, BLAKE3, xz (liblzma), bzip2, brotli and libsodium are fetched and pinned by hash on the first configure. Pass `-DBALE_USE_SYSTEM_CODECS=ON` to use the copies your system already has.
+You need CMake 3.25 or newer, a C++23 compiler (GCC 14+ or Clang 18+), and Ninja if you have it. MSVC is not supported; on Windows use MinGW-w64 GCC or Clang. zlib-ng, zstd, LZ4, BLAKE3, xz (liblzma), bzip2, brotli and libsodium are fetched and pinned by hash on the first configure. Pass `-DBALE_USE_SYSTEM_CODECS=ON` to use the copies your system already has.
 
 ```sh
 ./dev build

@@ -18,6 +18,7 @@
 using namespace bale;
 using namespace bale::archive;
 using bale::test::bytesOf;
+using bale::test::contents;
 using bale::test::fixedOptions;
 using bale::test::fromHex;
 using bale::test::tempArchive;
@@ -258,6 +259,60 @@ TEST_CASE("epoch rotation across generations keeps old generations readable") {
     CHECK(reader->epoch() == 2);
     auto report = reader->verify(VerifyMode::Content);
     REQUIRE(report);
+
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
+TEST_CASE("encrypted reader selects an older generation and its epoch") {
+    auto path = tempArchive("bale-enc-select.bale");
+    WriterOptions options = fixedOptions();
+    options.experimentalEncryption = true;
+    {
+        WriterSecrets first = testWriterSecrets();
+        auto file = File::createNew(path);
+        REQUIRE(file);
+        auto writer = Writer::createEncrypted(std::move(*file), options, std::move(first));
+        REQUIRE(writer);
+        REQUIRE(writer->addBytes("a.txt", bytesOf("first")));
+        REQUIRE(writer->finish());
+    }
+    {
+        auto appendFile = File::openAppend(path);
+        REQUIRE(appendFile);
+        WriterSecrets second = testWriterSecrets();
+        ReaderUnlock unlock = testUnlock();
+        auto writer = Writer::appendEncrypted(
+            std::move(*appendFile),
+            options,
+            std::move(second),
+            std::move(unlock)
+        );
+        REQUIRE(writer);
+        REQUIRE(writer->addBytes("a.txt", bytesOf("second")));
+        REQUIRE(writer->finish());
+    }
+
+    ReaderUnlock readUnlock = testUnlock();
+    auto readFile = File::openRead(path);
+    REQUIRE(readFile);
+    auto reader =
+        Reader::openEncrypted(std::move(*readFile), ReaderOptions{}, std::move(readUnlock));
+    REQUIRE(reader);
+    CHECK(reader->commit().generation == 2);
+    CHECK(reader->epoch() == 2);
+
+    REQUIRE(reader->selectGeneration(1));
+    CHECK(reader->commit().generation == 1);
+    CHECK(reader->epoch() == 1);
+    REQUIRE(reader->manifest().entries.size() == 1);
+    CHECK(contents(*reader, reader->manifest().entries.front()) == "first");
+    auto verified = reader->verify(VerifyMode::Content);
+    REQUIRE(verified);
+
+    REQUIRE(reader->selectGeneration(2));
+    CHECK(reader->epoch() == 2);
+    CHECK(contents(*reader, reader->manifest().entries.front()) == "second");
 
     std::error_code ignored;
     std::filesystem::remove(path, ignored);

@@ -29,16 +29,6 @@
 #define FILE_OPEN_REPARSE_POINT 0x00200000
 #endif
 
-#ifdef _MSC_VER
-extern "C" NTSTATUS NTAPI NtSetInformationFile(
-    HANDLE file,
-    PIO_STATUS_BLOCK status,
-    PVOID information,
-    ULONG length,
-    FILE_INFORMATION_CLASS informationClass
-);
-#endif
-
 namespace bale::nt {
 
 using WideName = std::array<wchar_t, maxLeafBytes + 1>;

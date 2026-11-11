@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <utility>
 #include <vector>
@@ -71,6 +72,8 @@ class Reader {
     [[nodiscard]] std::span<const Generation> history() const {
         return generations_;
     }
+
+    [[nodiscard]] Result<void> selectGeneration(std::uint64_t generation);
 
     [[nodiscard]] const Manifest& manifest() const {
         return manifest_;
@@ -219,6 +222,7 @@ class Reader {
     bool encrypted_ = false;
     std::uint64_t epoch_ = 0;
     crypto::SecretBytes dataKey_;
+    std::map<std::uint64_t, crypto::SecretBytes> epochKeys_;
     std::vector<Signature> signatures_;
 };
 

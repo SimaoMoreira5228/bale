@@ -7,22 +7,13 @@
 #include <array>
 #include <atomic>
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__)
 #define BALE_CRC32C_X86 1
-#if defined(_MSC_VER) && !defined(__clang__)
-#include <intrin.h>
-#define BALE_CRC32C_TARGET
-#else
 #include <cpuid.h>
 #include <nmmintrin.h>
 #define BALE_CRC32C_TARGET [[gnu::target("sse4.2")]]
-#endif
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__)
 #define BALE_CRC32C_ARM 1
-#if defined(_MSC_VER) && !defined(__clang__)
-#include <intrin.h>
-#define BALE_CRC32C_TARGET
-#else
 #include <arm_acle.h>
 #if defined(__clang__)
 #define BALE_CRC32C_TARGET [[gnu::target("crc")]]
@@ -42,7 +33,6 @@
 #include <sys/sysctl.h>
 #elif defined(__linux__) || defined(__FreeBSD__)
 #include <sys/auxv.h>
-#endif
 #endif
 
 namespace bale {
@@ -160,11 +150,6 @@ BALE_CRC32C_TARGET inline std::uint32_t crc32cByte(std::uint32_t state, std::byt
 }
 
 bool hasCrc32cInstructions() {
-#if defined(_MSC_VER) && !defined(__clang__)
-    std::array<int, 4> registers{};
-    __cpuid(registers.data(), 1);
-    return (registers[2] & (1 << 20)) != 0;
-#else
     unsigned eax = 0;
     unsigned ebx = 0;
     unsigned ecx = 0;
@@ -173,7 +158,6 @@ bool hasCrc32cInstructions() {
         return false;
     }
     return (ecx & bit_SSE4_2) != 0;
-#endif
 }
 
 constexpr std::string_view hardwareKernelName = "sse4.2";

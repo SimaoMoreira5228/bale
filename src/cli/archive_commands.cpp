@@ -618,7 +618,14 @@ listBale(std::string_view argument, File file, const ListOptions& options, Listi
     } else if (!reader) {
         return reportFailure(argument, reader.error());
     }
-    const archive::Reader& active = encrypted ? *encrypted : *reader;
+    archive::Reader& active = encrypted ? *encrypted : *reader;
+
+    if (options.generation) {
+        auto selected = active.selectGeneration(*options.generation);
+        if (!selected) {
+            return reportFailure(argument, selected.error());
+        }
+    }
 
     if (auto signed_ = requireSignatures(active, options.verifyKeys); !signed_) {
         return reportFailure(argument, signed_.error());
@@ -637,7 +644,8 @@ ExitCode testBale(
     std::string_view argument,
     File file,
     const std::optional<std::string>& keyFile,
-    const VerifyKeys& verifyKeys
+    const VerifyKeys& verifyKeys,
+    std::optional<std::uint64_t> generation
 ) {
     auto reader = archive::Reader::open(std::move(file));
     std::optional<archive::Reader> encrypted;
@@ -665,6 +673,13 @@ ExitCode testBale(
     archive::Reader* activePtr = encrypted ? &*encrypted : &*reader;
     archive::Reader& active = *activePtr;
 
+    if (generation) {
+        auto selected = active.selectGeneration(*generation);
+        if (!selected) {
+            return reportFailure(argument, selected.error());
+        }
+    }
+
     if (auto signed_ = requireSignatures(active, verifyKeys); !signed_) {
         return reportFailure(argument, signed_.error());
     }
@@ -683,14 +698,16 @@ ExitCode testBale(
     if (!verifyKeys.empty()) {
         std::println("signature: ok, signed by the verification key");
     }
-    if (report->unindexedDataRecords != 0) {
-        std::println("note: {} unreferenced data records", report->unindexedDataRecords);
-    }
-    if (active.ignoredTrailingBytes() != 0) {
-        std::println(
-            "note: ignored {} trailing bytes after the footer",
-            active.ignoredTrailingBytes()
-        );
+    if (!generation) {
+        if (report->unindexedDataRecords != 0) {
+            std::println("note: {} unreferenced data records", report->unindexedDataRecords);
+        }
+        if (active.ignoredTrailingBytes() != 0) {
+            std::println(
+                "note: ignored {} trailing bytes after the footer",
+                active.ignoredTrailingBytes()
+            );
+        }
     }
     return ExitCode::Ok;
 }
@@ -1266,6 +1283,15 @@ ExitCode listArchive(std::string_view argument, const ListOptions& options) {
             Error{.kind = ErrorKind::Malformed, .what = "--image applies only to wim archives"}
         );
     }
+    if (options.generation && archive->format.container != Container::Bale) {
+        return reportFailure(
+            argument,
+            Error{
+                .kind = ErrorKind::Malformed,
+                .what = "--generation applies only to bale archives"
+            }
+        );
+    }
 
     Listing listing(options.json, options.detailed);
     switch (archive->format.container) {
@@ -1306,7 +1332,8 @@ ExitCode testArchive(
     std::string_view argument,
     const std::optional<std::string>& keyFile,
     const VerifyKeys& verifyKeys,
-    std::uint32_t imageIndex
+    std::uint32_t imageIndex,
+    std::optional<std::uint64_t> generation
 ) {
     auto archive = openArchive(argument);
     if (!archive) {
@@ -1327,10 +1354,19 @@ ExitCode testArchive(
             Error{.kind = ErrorKind::Malformed, .what = "--image applies only to wim archives"}
         );
     }
+    if (generation && archive->format.container != Container::Bale) {
+        return reportFailure(
+            argument,
+            Error{
+                .kind = ErrorKind::Malformed,
+                .what = "--generation applies only to bale archives"
+            }
+        );
+    }
 
     switch (archive->format.container) {
     case Container::Bale:
-        return testBale(argument, std::move(archive->file), keyFile, verifyKeys);
+        return testBale(argument, std::move(archive->file), keyFile, verifyKeys, generation);
     case Container::Zip:
         return testZip(argument, std::move(archive->file));
     case Container::SevenZip:

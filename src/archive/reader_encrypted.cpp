@@ -323,6 +323,9 @@ Reader::openEncrypted(File file, const ReaderOptions& options, ReaderUnlock&& un
         std::ranges::reverse(reader.generations_);
     }
 
+    reader.epochKeys_ = std::move(*keys);
+    reader.epochKeys_.erase(epoch);
+
     if (auto metadata = reader.loadMetadataEncrypted(); !metadata) {
         return tl::unexpected<Error>(metadata.error());
     }

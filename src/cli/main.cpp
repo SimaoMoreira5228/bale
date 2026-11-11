@@ -31,10 +31,28 @@ using bale::cli::isStandardStream;
     return argument.size() > 1 && argument.front() == '-';
 }
 
+std::vector<std::string_view> expandOptionValues(std::span<const std::string_view> arguments) {
+    std::vector<std::string_view> expanded;
+    expanded.reserve(arguments.size());
+    for (const std::string_view argument : arguments) {
+        if (argument.size() > 1 && argument.front() == '-') {
+            const auto equals = argument.find('=');
+            if (equals != std::string_view::npos && equals > 1) {
+                expanded.push_back(argument.substr(0, equals));
+                expanded.push_back(argument.substr(equals + 1));
+                continue;
+            }
+        }
+        expanded.push_back(argument);
+    }
+    return expanded;
+}
+
 constexpr std::string_view usage = R"(usage: bale <command> [arguments]
 
   An archive named - is standard input when reading (spooled to a private
   temporary file) and standard output for create, convert and compact.
+  Options take values as --name value or --name=value.
 
 commands:
   create <archive> <dir> [options]
@@ -68,20 +86,21 @@ commands:
       update a .bale snapshot or rewrite a .7z archive with a merged, sorted entry
       list; takes create's options, where --codec and --level follow the archive kind
   convert <input> <output> [--format <name>] [--codec <name>] [--level <n>]
-      [--solid | --no-solid] [--image <n>]
+      [--solid | --no-solid] [--image <n>] [--generation <n>]
       rewrite a bale, zip, 7z, tar, ar, cpio, cab, iso, wim or rpm archive entry by entry in another format
   compact <archive.bale> <output.bale> [--sync] [--experimental-encryption] [--key-file <path>]
       [--sign <path>] [--verify-key <hex>]
       write the current snapshot to a new archive and keep the source
-  list <archive> [--long] [--json] [--image <n>] [--key-file <path>] [--verify-key <hex>]   list entries, --long adds type, size and modification time
-  test <archive> [--image <n>] [--key-file <path>] [--verify-key <hex>]            check archive structure and entry checksums
+  list <archive> [--long] [--json] [--image <n>] [--generation <n>] [--key-file <path>] [--verify-key <hex>]   list entries, --long adds type, size and modification time
+  test <archive> [--image <n>] [--generation <n>] [--key-file <path>] [--verify-key <hex>]            check archive structure and entry checksums
   repair <archive> [--key-file <path>] [--verify-key <hex>]          repair stripe damage with parity, then check like test
-  info <archive> [--json] [--key-file <path>] [--verify-key <hex>]   show the format and, for .bale, the recorded compression profile
+  info <archive> [--json] [--generation <n>] [--key-file <path>] [--verify-key <hex>]   show the format and, for .bale, the recorded compression profile
   history <archive.bale> [--json] [--key-file <path>] [--verify-key <hex>]  list committed snapshots in a native archive
   inspect <archive.bale> [--records]                                 dump native record framing; --records lists every record
   extract <archive> [options]
       -o, --output <dir>      extract into dir (default: current directory)
       --image <n>             wim image index (default: bootable image, else image 1)
+      --generation <n>        native snapshot to use (default: latest)
       --replace               replace existing regular files
       --skip-existing         keep existing files and skip those entries
       --include <glob>        only extract matching paths; a plain directory also takes its subtree
@@ -107,6 +126,15 @@ int exitWith(ExitCode code) {
 
 std::optional<std::uint32_t> parseImageIndex(std::string_view text) {
     std::uint32_t value = 0;
+    auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value == 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+std::optional<std::uint64_t> parseGeneration(std::string_view text) {
+    std::uint64_t value = 0;
     auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
     if (error != std::errc{} || end != text.data() + text.size() || value == 0) {
         return std::nullopt;
@@ -142,6 +170,17 @@ int runList(std::span<const std::string_view> arguments) {
                 return usageError("--image needs a positive index");
             }
             options.imageIndex = *parsed;
+            continue;
+        }
+        if (argument == "--generation") {
+            if (index + 1 == arguments.size()) {
+                return usageError("--generation needs a number");
+            }
+            auto parsed = parseGeneration(arguments[++index]);
+            if (!parsed) {
+                return usageError("--generation needs a positive number");
+            }
+            options.generation = parsed;
             continue;
         }
         if (argument == "--key-file") {
@@ -699,6 +738,17 @@ int runConvert(std::span<const std::string_view> arguments) {
             options.imageIndex = *parsed;
             continue;
         }
+        if (argument == "--generation") {
+            if (index + 1 == arguments.size()) {
+                return usageError("--generation needs a number");
+            }
+            auto parsed = parseGeneration(arguments[++index]);
+            if (!parsed) {
+                return usageError("--generation needs a positive number");
+            }
+            options.generation = parsed;
+            continue;
+        }
         if (isOption(argument)) {
             return usageError("unknown option for convert");
         }
@@ -823,6 +873,7 @@ int runTest(std::span<const std::string_view> arguments) {
     std::optional<std::string> keyFile;
     bale::cli::VerifyKeys verifyKeys;
     std::uint32_t imageIndex = 0;
+    std::optional<std::uint64_t> generation;
     std::string_view archive;
     for (std::size_t index = 0; index < arguments.size(); ++index) {
         std::string_view argument = arguments[index];
@@ -842,6 +893,17 @@ int runTest(std::span<const std::string_view> arguments) {
                 return usageError("--image needs a positive index");
             }
             imageIndex = *parsed;
+            continue;
+        }
+        if (argument == "--generation") {
+            if (index + 1 == arguments.size()) {
+                return usageError("--generation needs a number");
+            }
+            auto parsed = parseGeneration(arguments[++index]);
+            if (!parsed) {
+                return usageError("--generation needs a positive number");
+            }
+            generation = parsed;
             continue;
         }
         if (argument == "--verify-key") {
@@ -867,7 +929,7 @@ int runTest(std::span<const std::string_view> arguments) {
     if (archive.empty()) {
         return usageError("test takes exactly one archive");
     }
-    return exitWith(bale::cli::testArchive(archive, keyFile, verifyKeys, imageIndex));
+    return exitWith(bale::cli::testArchive(archive, keyFile, verifyKeys, imageIndex, generation));
 }
 
 int runRepair(std::span<const std::string_view> arguments) {
@@ -919,6 +981,7 @@ int runExtract(std::span<const std::string_view> arguments) {
     std::optional<std::string> keyFile;
     bale::cli::VerifyKeys verifyKeys;
     std::uint32_t imageIndex = 0;
+    std::optional<std::uint64_t> generation;
     for (std::size_t index = 0; index < arguments.size(); ++index) {
         std::string_view argument = arguments[index];
         if (argument == "-o" || argument == "--output") {
@@ -938,6 +1001,17 @@ int runExtract(std::span<const std::string_view> arguments) {
                 return usageError("--image needs a positive index");
             }
             imageIndex = *parsed;
+            continue;
+        }
+        if (argument == "--generation") {
+            if (index + 1 == arguments.size()) {
+                return usageError("--generation needs a number");
+            }
+            auto parsed = parseGeneration(arguments[++index]);
+            if (!parsed) {
+                return usageError("--generation needs a positive number");
+            }
+            generation = parsed;
             continue;
         }
         if (argument == "--key-file") {
@@ -1003,7 +1077,15 @@ int runExtract(std::span<const std::string_view> arguments) {
         return usageError("extract needs an archive");
     }
     return exitWith(
-        bale::cli::extractArchive(archive, output, policy, keyFile, verifyKeys, imageIndex)
+        bale::cli::extractArchive(
+            archive,
+            output,
+            policy,
+            keyFile,
+            verifyKeys,
+            imageIndex,
+            generation
+        )
     );
 }
 
@@ -1042,80 +1124,94 @@ int run(std::span<const std::string_view> argv) {
     auto arguments = argv.subspan(1);
     std::string_view command = arguments.front();
     auto rest = std::span<const std::string_view>(arguments).subspan(1);
+    auto expanded = expandOptionValues(rest);
+    auto options = std::span<const std::string_view>(expanded);
     if (command == "list") {
-        return runList(rest);
+        return runList(options);
     }
     if (command == "create") {
-        return runCreate(rest);
+        return runCreate(options);
     }
     if (command == "update") {
-        return runCreate(rest, true);
+        return runCreate(options, true);
     }
     if (command == "compact") {
-        return runCompact(rest);
+        return runCompact(options);
     }
     if (command == "convert") {
-        return runConvert(rest);
+        return runConvert(options);
     }
     if (command == "info") {
         std::optional<std::string> keyFile;
         bale::cli::VerifyKeys verifyKeys;
         std::string_view archive;
         bool json = false;
-        for (std::size_t index = 0; index < rest.size(); ++index) {
-            if (rest[index] == "--json") {
+        std::optional<std::uint64_t> generation;
+        for (std::size_t index = 0; index < options.size(); ++index) {
+            if (options[index] == "--json") {
                 json = true;
                 continue;
             }
-            if (rest[index] == "--key-file") {
-                if (index + 1 == rest.size()) {
-                    return usageError("--key-file needs a path");
+            if (options[index] == "--generation") {
+                if (index + 1 == options.size()) {
+                    return usageError("--generation needs a number");
                 }
-                keyFile = std::string(rest[++index]);
+                auto parsed = parseGeneration(options[++index]);
+                if (!parsed) {
+                    return usageError("--generation needs a positive number");
+                }
+                generation = parsed;
                 continue;
             }
-            if (rest[index] == "--verify-key") {
-                if (index + 1 == rest.size()) {
+            if (options[index] == "--key-file") {
+                if (index + 1 == options.size()) {
+                    return usageError("--key-file needs a path");
+                }
+                keyFile = std::string(options[++index]);
+                continue;
+            }
+            if (options[index] == "--verify-key") {
+                if (index + 1 == options.size()) {
                     return usageError("--verify-key needs a key");
                 }
                 ++index;
-                auto parsed = bale::cli::parseVerifyKey(rest[index]);
+                auto parsed = bale::cli::parseVerifyKey(options[index]);
                 if (!parsed) {
                     return usageError("invalid --verify-key");
                 }
                 verifyKeys.push_back(*parsed);
                 continue;
             }
-            if (isOption(rest[index]) || !archive.empty()) {
+            if (isOption(options[index]) || !archive.empty()) {
                 return usageError("info takes exactly one archive and --key-file");
             }
-            archive = rest[index];
+            archive = options[index];
         }
         if (archive.empty()) {
             return usageError("info takes exactly one archive");
         }
-        return exitWith(bale::cli::describeArchive(archive, keyFile, verifyKeys, json));
+        return exitWith(bale::cli::describeArchive(archive, keyFile, verifyKeys, json, generation));
     }
     if (command == "history") {
-        return runHistory(rest);
+        return runHistory(options);
     }
     if (command == "inspect") {
-        return runInspect(rest);
+        return runInspect(options);
     }
     if (command == "test") {
-        return runTest(rest);
+        return runTest(options);
     }
     if (command == "repair") {
-        return runRepair(rest);
+        return runRepair(options);
     }
     if (command == "extract") {
-        return runExtract(rest);
+        return runExtract(options);
     }
     if (command == "context") {
-        return runContext(rest);
+        return runContext(options);
     }
     if (command == "formats") {
-        return runFormats(rest);
+        return runFormats(options);
     }
     if (command == "help" || command == "--help" || command == "-h") {
         std::print("{}", usage);

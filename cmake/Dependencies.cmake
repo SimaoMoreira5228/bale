@@ -390,9 +390,7 @@ endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x86|i[3-6]86)$")
     # NOTE: on x86 the runtime dispatchers pick the fastest compiled-in back end, so
     # the SIMD sources below must be present wherever the feature macros are defined.
-    # GCC and Clang get the macros explicitly with per-file ISA flags; MSVC defines
-    # the macros itself in private/common.h, so it only needs the files with /arch
-    # flags (except poly1305_sse2, which needs 128-bit integers MSVC lacks).
+    # GCC and Clang get the macros explicitly with per-file ISA flags.
     set(BALE_SODIUM_SIMD_COMMON
         crypto_generichash/blake2b/ref/blake2b-compress-ssse3.c
         crypto_generichash/blake2b/ref/blake2b-compress-sse41.c
@@ -407,7 +405,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x86|i[3-6]86)$")
     )
     list(TRANSFORM BALE_SODIUM_SIMD_COMMON PREPEND "${BALE_SODIUM_SOURCE_DIR}/")
     target_sources(bale_sodium_static PRIVATE ${BALE_SODIUM_SIMD_COMMON})
-    if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND NOT MSVC)
+    if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
         target_compile_definitions(bale_sodium_static PRIVATE
             HAVE_TI_MODE
             HAVE_EMMINTRIN_H
@@ -439,19 +437,6 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x86|i[3-6]86)$")
         set_source_files_properties(
             ${BALE_SODIUM_SOURCE_DIR}/crypto_generichash/blake2b/ref/blake2b-compress-sse41.c
             PROPERTIES COMPILE_OPTIONS "-msse4.1"
-        )
-    endif()
-    if(MSVC)
-        set_source_files_properties(
-            ${BALE_SODIUM_SOURCE_DIR}/crypto_stream/chacha20/dolbeau/chacha20_dolbeau-avx2.c
-            ${BALE_SODIUM_SOURCE_DIR}/crypto_generichash/blake2b/ref/blake2b-compress-avx2.c
-            ${BALE_SODIUM_SOURCE_DIR}/crypto_pwhash/argon2/argon2-fill-block-avx2.c
-            ${BALE_SODIUM_SOURCE_DIR}/crypto_stream/salsa20/xmm6int/salsa20_xmm6int-avx2.c
-            PROPERTIES COMPILE_OPTIONS "/arch:AVX2"
-        )
-        set_source_files_properties(
-            ${BALE_SODIUM_SOURCE_DIR}/crypto_pwhash/argon2/argon2-fill-block-avx512f.c
-            PROPERTIES COMPILE_OPTIONS "/arch:AVX512"
         )
     endif()
 endif()

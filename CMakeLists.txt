@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.25)
 
 project(bale VERSION 0.1.0 LANGUAGES CXX)
 
+if(MSVC OR NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    message(FATAL_ERROR "bale requires GCC or Clang (including AppleClang); MSVC is not supported")
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -31,25 +35,17 @@ if(BALE_LINK_COMPILE_COMMANDS)
 endif()
 
 add_library(bale_warnings INTERFACE)
-if(MSVC)
-    target_compile_options(bale_warnings INTERFACE
-        /W4
-        /permissive-
-        $<$<BOOL:${BALE_WERROR}>:/WX>
-    )
-else()
-    target_compile_options(bale_warnings INTERFACE
-        -Wall
-        -Wextra
-        -Wpedantic
-        -Wconversion
-        -Wsign-conversion
-        -Wshadow
-        -Wold-style-cast
-        -Wnon-virtual-dtor
-        $<$<BOOL:${BALE_WERROR}>:-Werror>
-    )
-endif()
+target_compile_options(bale_warnings INTERFACE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wconversion
+    -Wsign-conversion
+    -Wshadow
+    -Wold-style-cast
+    -Wnon-virtual-dtor
+    $<$<BOOL:${BALE_WERROR}>:-Werror>
+)
 
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # WORKAROUND: GCC spills AVX registers assuming 32-byte stack alignment, which the Windows x64

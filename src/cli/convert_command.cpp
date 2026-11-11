@@ -799,10 +799,17 @@ Result<void> convertBaleEntry(
     return {};
 }
 
-Result<void> convertBale(Conversion& conversion, File file) {
+Result<void>
+convertBale(Conversion& conversion, File file, std::optional<std::uint64_t> generation) {
     auto reader = archive::Reader::open(std::move(file));
     if (!reader) {
         return tl::unexpected<Error>(reader.error());
+    }
+    if (generation) {
+        auto selected = reader->selectGeneration(*generation);
+        if (!selected) {
+            return tl::unexpected<Error>(selected.error());
+        }
     }
 
     for (const auto& entry : reader->manifest().entries) {
@@ -817,6 +824,9 @@ Result<void> convertBale(Conversion& conversion, File file) {
 Result<OutputSummary> convert(OpenedArchive archive, File file, const ConvertOptions& options) {
     if (archive.format.container != Container::Wim && options.imageIndex != 0) {
         return fail(ErrorKind::Malformed, "--image applies only to wim archives");
+    }
+    if (options.generation && archive.format.container != Container::Bale) {
+        return fail(ErrorKind::Malformed, "--generation applies only to bale archives");
     }
     OutputOptions outputOptions;
     outputOptions.format = options.format;
@@ -840,7 +850,7 @@ Result<OutputSummary> convert(OpenedArchive archive, File file, const ConvertOpt
     Result<void> converted;
     switch (archive.format.container) {
     case Container::Bale:
-        converted = convertBale(conversion, std::move(archive.file));
+        converted = convertBale(conversion, std::move(archive.file), options.generation);
         break;
     case Container::Zip:
         converted = convertZip(conversion, std::move(archive.file));

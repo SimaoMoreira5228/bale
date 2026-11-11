@@ -55,6 +55,46 @@ TEST_CASE("append writes a linked snapshot and reuses indexed chunks") {
     CHECK(verified->chunksVerified == 1);
 }
 
+TEST_CASE("reader selects an older committed snapshot") {
+    TempPath temp;
+    {
+        auto writer = newWriter(temp.path());
+        REQUIRE(writer.addBytes("a.txt", bytesOf("first")));
+        REQUIRE(writer.finish());
+    }
+    {
+        auto file = File::openAppend(temp.path());
+        REQUIRE(file);
+        auto writer = Writer::append(std::move(*file));
+        REQUIRE(writer);
+        REQUIRE(writer->addBytes("a.txt", bytesOf("second")));
+        REQUIRE(writer->finish());
+    }
+
+    auto input = File::openRead(temp.path());
+    REQUIRE(input);
+    auto reader = Reader::open(std::move(*input));
+    REQUIRE(reader);
+    CHECK(reader->commit().generation == 2);
+
+    REQUIRE(reader->selectGeneration(1));
+    CHECK(reader->commit().generation == 1);
+    REQUIRE(reader->manifest().entries.size() == 1);
+    CHECK(reader->manifest().entries.front().path == "a.txt");
+    CHECK(contents(*reader, reader->manifest().entries.front()) == "first");
+    auto verified = reader->verify(VerifyMode::Content);
+    REQUIRE(verified);
+    CHECK(verified->chunksVerified == 1);
+
+    REQUIRE(reader->selectGeneration(2));
+    CHECK(reader->commit().generation == 2);
+    CHECK(contents(*reader, reader->manifest().entries.front()) == "second");
+
+    auto missing = reader->selectGeneration(3);
+    REQUIRE(!missing);
+    CHECK(missing.error().kind == ErrorKind::Unsupported);
+}
+
 TEST_CASE("compaction keeps the current snapshot and drops obsolete chunks") {
     TempPath sourceTemp;
     TempPath compactedTemp;

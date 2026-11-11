@@ -979,7 +979,8 @@ ExitCode extractBale(
     File file,
     Session& session,
     const std::optional<std::string>& keyFile,
-    const VerifyKeys& verifyKeys
+    const VerifyKeys& verifyKeys,
+    std::optional<std::uint64_t> generation
 ) {
     auto reader = archive::Reader::open(std::move(file));
     std::optional<archive::Reader> encrypted;
@@ -1006,6 +1007,14 @@ ExitCode extractBale(
     }
     archive::Reader& active = encrypted ? *encrypted : *reader;
 
+    if (generation) {
+        auto selected = active.selectGeneration(*generation);
+        if (!selected) {
+            session.fail(argument, selected.error());
+            return session.finish();
+        }
+    }
+
     if (auto signed_ = requireSignatures(active, verifyKeys); !signed_) {
         session.fail(argument, signed_.error());
         return session.finish();
@@ -1029,7 +1038,8 @@ ExitCode extractArchive(
     const ExtractPolicy& policy,
     const std::optional<std::string>& keyFile,
     const VerifyKeys& verifyKeys,
-    std::uint32_t imageIndex
+    std::uint32_t imageIndex,
+    std::optional<std::uint64_t> generation
 ) {
     auto archive = openArchive(argument);
     if (!archive) {
@@ -1050,6 +1060,15 @@ ExitCode extractArchive(
             Error{.kind = ErrorKind::Malformed, .what = "--image applies only to wim archives"}
         );
     }
+    if (generation && archive->format.container != Container::Bale) {
+        return reportFailure(
+            argument,
+            Error{
+                .kind = ErrorKind::Malformed,
+                .what = "--generation applies only to bale archives"
+            }
+        );
+    }
 
     std::error_code ignored;
     auto output = pathFromUtf8(destination);
@@ -1062,7 +1081,14 @@ ExitCode extractArchive(
     PathPolicy pathPolicy;
     if (archive->format.container == Container::Bale) {
         Session session(std::move(*extractor), destination, policy, pathPolicy);
-        return extractBale(argument, std::move(archive->file), session, keyFile, verifyKeys);
+        return extractBale(
+            argument,
+            std::move(archive->file),
+            session,
+            keyFile,
+            verifyKeys,
+            generation
+        );
     }
     if (archive->format.container == Container::Zip) {
         pathPolicy.backslash = Backslash::Separator;

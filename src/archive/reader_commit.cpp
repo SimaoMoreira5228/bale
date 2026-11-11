@@ -21,6 +21,66 @@ bool spansOverlap(std::uint64_t offset, std::uint64_t length, const RecordRefere
 
 }
 
+Result<void> Reader::selectGeneration(std::uint64_t generation) {
+    if (generation == commit_.generation) {
+        return {};
+    }
+
+    auto found = std::ranges::find_if(generations_, [generation](const Generation& candidate) {
+        return candidate.commit.generation == generation;
+    });
+    if (found == generations_.end()) {
+        return fail(ErrorKind::Unsupported, "requested generation is not in this archive");
+    }
+
+    if (encrypted_ && found->commit.epoch != epoch_) {
+        auto key = epochKeys_.find(found->commit.epoch);
+        if (key == epochKeys_.end()) {
+            return fail(
+                ErrorKind::PasswordRequired,
+                "no key is available for the requested generation"
+            );
+        }
+        epochKeys_.insert_or_assign(epoch_, std::move(dataKey_));
+        dataKey_ = std::move(key->second);
+        epochKeys_.erase(key);
+        epoch_ = found->commit.epoch;
+    }
+
+    footer_ = found->footer;
+    footerOffset_ = found->footerOffset;
+    commit_ = found->commit;
+    commitDigest_ = found->digest;
+    manifest_ = Manifest{};
+    manifestBytes_.clear();
+    index_.clear();
+    indexBytes_.clear();
+    byOffset_.clear();
+    signatures_.clear();
+
+    if (encrypted_) {
+        auto metadata = loadMetadataEncrypted();
+        if (!metadata) {
+            return metadata;
+        }
+        auto signatures = loadSignatures();
+        if (!signatures) {
+            return signatures;
+        }
+        return checkLocationsEncrypted();
+    }
+
+    auto metadata = loadMetadata();
+    if (!metadata) {
+        return metadata;
+    }
+    auto signatures = loadSignatures();
+    if (!signatures) {
+        return signatures;
+    }
+    return checkLocations();
+}
+
 Result<void> Reader::findCommit() {
     if (fileSize_ - superblockSize < footerSize) {
         return fail(
