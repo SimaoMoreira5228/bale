@@ -37,6 +37,15 @@ class ChunkPacker {
     std::uint32_t maxLength_;
 };
 
+class ChunkUnpacker {
+  public:
+    [[nodiscard]] Result<std::span<const std::byte>> unpack(const PackedChunk& chunk);
+
+  private:
+    archive::ChunkDecoder decoder_;
+    std::vector<std::byte> buffer_;
+};
+
 [[nodiscard]] Result<void> encodeChunkHeader(const PackedChunk& chunk, std::vector<std::byte>& out);
 
 [[nodiscard]] Result<PackedChunk> decodeChunkPayload(std::span<const std::byte> payload);

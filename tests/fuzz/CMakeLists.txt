@@ -24,6 +24,7 @@ set(bale_fuzz_targets
     fuzz_terminal_text
     fuzz_tlv
     fuzz_transfer_manifest
+    fuzz_transfer_receive
     fuzz_udf
     fuzz_wim
     fuzz_xz

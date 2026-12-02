@@ -46,6 +46,27 @@ ChunkPacker::pack(const archive::ChunkKey& key, std::span<const std::byte> chunk
     return PackedChunk{.key = key, .codec = encoded->codec, .bytes = encoded->bytes};
 }
 
+Result<std::span<const std::byte>> ChunkUnpacker::unpack(const PackedChunk& chunk) {
+    if (chunk.key.length > archive::maxChunkSize) {
+        return fail(ErrorKind::LimitExceeded, "chunk length exceeds the format maximum");
+    }
+
+    std::span<const std::byte> plain = chunk.bytes;
+    if (chunk.codec != CodecId::Raw) {
+        buffer_.resize(static_cast<std::size_t>(chunk.key.length));
+        auto decoded = decoder_.decode(chunk.codec, chunk.bytes, buffer_);
+        if (!decoded) {
+            return tl::unexpected<Error>(decoded.error());
+        }
+        plain = buffer_;
+    }
+
+    if (archive::chunkKeyOf(plain) != chunk.key) {
+        return fail(ErrorKind::Integrity, "chunk data does not match its key");
+    }
+    return plain;
+}
+
 Result<void> encodeChunkHeader(const PackedChunk& chunk, std::vector<std::byte>& out) {
     out.clear();
     out.push_back(std::byte{0});

@@ -46,6 +46,8 @@ class ChunkSource {
     [[nodiscard]] Result<PackedChunk> read(const ChunkKey& key);
 
   private:
+    friend class SourceScan;
+
     struct Location {
         std::uint64_t offset = 0;
         std::uint32_t chunk = 0;

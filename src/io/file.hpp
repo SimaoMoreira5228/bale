@@ -17,6 +17,8 @@ class File {
 
     [[nodiscard]] static Result<File> openRegularNoFollow(const std::filesystem::path& path);
 
+    [[nodiscard]] static Result<File> openExclusive(const std::filesystem::path& path);
+
     [[nodiscard]] static Result<File> openStandardInput();
     [[nodiscard]] static Result<File> openStandardOutput();
 
@@ -30,6 +32,8 @@ class File {
     ~File();
 
     [[nodiscard]] Result<File> duplicate() const;
+
+    [[nodiscard]] Result<void> removeExclusive(const std::filesystem::path& path);
 
     [[nodiscard]] bool seekable() const {
         return seekable_;

@@ -88,6 +88,7 @@ add_executable(bale_tests
     security/case_fold_test.cpp
     transfer/chunk_source_test.cpp
     transfer/manifest_test.cpp
+    transfer/receiver_test.cpp
     transfer/stream_test.cpp
 )
 target_include_directories(bale_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
