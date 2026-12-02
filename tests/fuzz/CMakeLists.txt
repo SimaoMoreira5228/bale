@@ -23,6 +23,7 @@ set(bale_fuzz_targets
     fuzz_tar
     fuzz_terminal_text
     fuzz_tlv
+    fuzz_transfer_manifest
     fuzz_udf
     fuzz_wim
     fuzz_xz
@@ -58,6 +59,7 @@ foreach(target IN LISTS bale_fuzz_targets)
         bale_formats_zstd
         bale_io
         bale_security
+        bale_transfer
         bale_warnings
     )
 endforeach()

@@ -2,6 +2,7 @@
 
 #include "archive/cdc.hpp"
 #include "archive/chunk.hpp"
+#include "archive/chunker.hpp"
 #include "archive/index.hpp"
 #include "archive/manifest.hpp"
 #include "archive/parity.hpp"
@@ -174,8 +175,7 @@ class Writer {
     struct OpenFile {
         std::size_t position = 0;
         std::uint64_t length = 0;
-        std::size_t filled = 0;
-        CdcSplitter cdc;
+        ChunkCutter cutter;
     };
 
     struct RecordSpan {
@@ -199,6 +199,7 @@ class Writer {
 
     Writer(File file, const WriterOptions& options);
 
+    [[nodiscard]] static ChunkingParams chunkingOf(const WriterOptions& options);
     [[nodiscard]] static Result<void> checkOptions(const WriterOptions& options);
     [[nodiscard]] static Result<void> checkAttributes(const EntryAttributes& attributes);
     [[nodiscard]] Result<void> startPipeline();
@@ -234,7 +235,6 @@ class Writer {
     [[nodiscard]] Result<void> addWalked(const WalkEntry& entry);
     [[nodiscard]] Result<void>
     addFileCdc(std::string_view path, const File& source, const EntryAttributes& attributes);
-    [[nodiscard]] Result<void> writeFileCdc(std::span<const std::byte> data);
     [[nodiscard]] Result<void> writeSignatures(
         const Blake3Digest& commitDigest,
         std::uint64_t generation,

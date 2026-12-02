@@ -17,6 +17,7 @@ enum class HashDomain : std::uint8_t {
     Manifest,
     Index,
     Commit,
+    TransferManifest,
 };
 
 // NOTE: these contexts are part of the wire format; changing one changes every digest of that kind.
@@ -30,6 +31,8 @@ enum class HashDomain : std::uint8_t {
         return "bale 2026-10-17 v1 index";
     case HashDomain::Commit:
         return "bale 2026-10-17 v1 commit";
+    case HashDomain::TransferManifest:
+        return "bale 2026-12-04 v1 transfer manifest";
     }
     return {};
 }

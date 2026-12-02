@@ -308,7 +308,7 @@ Result<void> Writer::beginFile(std::string_view path, const EntryAttributes& att
     (*entry)->mode = attributes.mode;
     openFile_ = OpenFile{
         .position = entries_.size() - 1,
-        .cdc = CdcSplitter(options_.cdc),
+        .cutter = ChunkCutter(chunkingOf(options_)),
     };
     return {};
 }
@@ -321,10 +321,6 @@ Result<void> Writer::writeFile(std::span<const std::byte> data) {
     if (!openFile_) {
         return fail(ErrorKind::Malformed, "no file entry is open");
     }
-    if (options_.chunkPolicy == ChunkPolicy::Cdc) {
-        return writeFileCdc(data);
-    }
-
     OpenFile& open = *openFile_;
     while (!data.empty()) {
         auto slot = acquireSlot();
@@ -332,19 +328,17 @@ Result<void> Writer::writeFile(std::span<const std::byte> data) {
             return tl::unexpected<Error>(slot.error());
         }
 
-        std::span<std::byte> buffer = (*slot)->input;
-        auto room = std::min(data.size(), buffer.size() - open.filled);
+        std::size_t filled = open.cutter.length();
+        auto cut = open.cutter.next(data);
         std::ranges::copy(
-            data.first(room),
-            buffer.begin() + static_cast<std::ptrdiff_t>(open.filled)
+            data.first(cut.size),
+            (*slot)->input.begin() + static_cast<std::ptrdiff_t>(filled)
         );
-        open.filled += room;
-        open.length += room;
-        data = data.subspan(room);
+        open.length += cut.size;
+        data = data.subspan(cut.size);
 
-        if (open.filled == buffer.size()) {
-            open.filled = 0;
-            auto submitted = submitChunk(buffer.size());
+        if (cut.complete) {
+            auto submitted = submitChunk(filled + cut.size);
             if (!submitted) {
                 return submitted;
             }
@@ -364,8 +358,8 @@ Result<void> Writer::endFile() {
 
     OpenFile open = *openFile_;
     openFile_.reset();
-    if (open.filled != 0) {
-        auto submitted = submitChunk(open.filled);
+    if (open.cutter.length() != 0) {
+        auto submitted = submitChunk(open.cutter.length());
         if (!submitted) {
             return submitted;
         }
@@ -453,42 +447,6 @@ Writer::addFileCdc(std::string_view path, const File& source, const EntryAttribu
         offset += *count;
     }
     return endFile();
-}
-
-Result<void> Writer::writeFileCdc(std::span<const std::byte> data) {
-    if (!openFile_) {
-        return fail(ErrorKind::Malformed, "no file entry is open");
-    }
-    OpenFile& open = *openFile_;
-
-    while (!data.empty()) {
-        auto slot = acquireSlot();
-        if (!slot) {
-            return tl::unexpected<Error>(slot.error());
-        }
-
-        std::span<std::byte> buffer = (*slot)->input;
-        bool cut = false;
-        while (!data.empty() && !cut) {
-            buffer[open.filled] = data[0];
-            std::byte value = data[0];
-            data = data.subspan(1);
-            ++open.filled;
-            ++open.length;
-            cut = open.cdc.feed(value);
-        }
-
-        if (cut) {
-            std::size_t complete = open.filled;
-            open.cdc.nextChunk();
-            open.filled = 0;
-            auto submitted = submitChunk(complete);
-            if (!submitted) {
-                return submitted;
-            }
-        }
-    }
-    return {};
 }
 
 }

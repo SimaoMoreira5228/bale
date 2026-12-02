@@ -168,6 +168,44 @@ Result<NodeInfo> inspect(const fs::path& path) {
 
 }
 
+Result<PathStatus> statPath(const fs::path& path, const Limits& limits) {
+    auto info = inspect(path);
+    if (!info) {
+        return tl::unexpected<Error>(info.error());
+    }
+
+    PathStatus status{.mtimeNanoseconds = info->mtimeNanoseconds, .mode = info->mode};
+    std::error_code error;
+    switch (info->type) {
+    case NodeType::Special:
+        return fail(ErrorKind::Unsupported, "special file: device, FIFO or socket");
+    case NodeType::Directory:
+        status.kind = WalkKind::Directory;
+        return status;
+    case NodeType::Symlink: {
+        auto target = fs::read_symlink(path, error);
+        if (error) {
+            return systemError("cannot read symlink", error);
+        }
+        if (!pathBytes(target, status.target) || status.target.empty() ||
+            status.target.size() > limits.maxPathBytes) {
+            return fail(ErrorKind::Unsupported, "unusable symlink target");
+        }
+        status.kind = WalkKind::Symlink;
+        status.mode.reset();
+        return status;
+    }
+    case NodeType::Regular:
+        break;
+    }
+
+    status.size = fs::file_size(path, error);
+    if (error) {
+        return systemError("cannot query file size", error);
+    }
+    return status;
+}
+
 Result<TreeWalker> TreeWalker::open(const fs::path& root, const WalkOptions& options) {
     auto info = inspect(root);
     if (!info) {

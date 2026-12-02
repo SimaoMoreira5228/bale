@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace bale::archive {
 
@@ -55,6 +56,14 @@ inline constexpr std::array<std::uint64_t, 256> gearTable = makeGearTable();
 
 [[nodiscard]] Result<void> validateCdcParams(const CdcParams& params);
 
+struct ChunkCut {
+    std::size_t size = 0;
+    bool complete = false;
+};
+
+// NOTE: the gear hash shifts one bit per byte, so only the last 64 bytes influence a cut.
+inline constexpr std::uint32_t gearWindow = 64;
+
 class CdcSplitter {
   public:
     explicit CdcSplitter(const CdcParams& params = defaultCdcParams);
@@ -63,6 +72,7 @@ class CdcSplitter {
     void nextChunk();
 
     [[nodiscard]] bool feed(std::byte value);
+    [[nodiscard]] ChunkCut scan(std::span<const std::byte> data);
     [[nodiscard]] std::uint32_t length() const;
 
   private:

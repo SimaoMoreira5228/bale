@@ -362,3 +362,33 @@ TEST_CASE("writer metadata round-trips the cdc triple next to codec and level") 
     CHECK_FALSE(fixed.chunkMax);
     CHECK_FALSE(fixed.chunkAlgorithm);
 }
+
+TEST_CASE("bulk scanning cuts exactly where feeding byte by byte does") {
+    const std::string data = noise(200'000, 7);
+    auto bytes = bytesOf(data);
+    CdcParams params{.min = 4096, .target = 5000, .max = 16384};
+
+    std::vector<std::size_t> fed;
+    CdcSplitter byByte(params);
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        if (byByte.feed(bytes[index])) {
+            fed.push_back(index + 1);
+            byByte.nextChunk();
+        }
+    }
+
+    std::vector<std::size_t> scanned;
+    CdcSplitter bulk(params);
+    std::size_t at = 0;
+    while (at < bytes.size()) {
+        auto piece = bytes.subspan(at, std::min<std::size_t>(1237, bytes.size() - at));
+        auto cut = bulk.scan(piece);
+        at += cut.size;
+        if (cut.complete) {
+            scanned.push_back(at);
+        }
+    }
+
+    REQUIRE(fed.size() > 10);
+    CHECK(scanned == fed);
+}

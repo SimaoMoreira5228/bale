@@ -86,6 +86,9 @@ add_executable(bale_tests
     security/archive_path_test.cpp
     security/budget_test.cpp
     security/case_fold_test.cpp
+    transfer/chunk_source_test.cpp
+    transfer/manifest_test.cpp
+    transfer/stream_test.cpp
 )
 target_include_directories(bale_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bale_tests PRIVATE
@@ -106,6 +109,7 @@ target_link_libraries(bale_tests PRIVATE
     bale_fswalk
     bale_io
     bale_security
+    bale_transfer
     bale_formats_ar
     bale_formats_cab
     bale_formats_cpio

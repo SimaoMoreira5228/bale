@@ -2,6 +2,8 @@
 
 #include "archive/chunk.hpp"
 
+#include <algorithm>
+
 namespace bale::archive {
 
 Result<void> validateCdcParams(const CdcParams& params) {
@@ -36,6 +38,27 @@ void CdcSplitter::reset() {
 
 void CdcSplitter::nextChunk() {
     length_ = 0;
+}
+
+ChunkCut CdcSplitter::scan(std::span<const std::byte> data) {
+    std::size_t at = 0;
+    std::uint32_t unobserved = params_.min > gearWindow ? params_.min - gearWindow : 0;
+    if (length_ < unobserved) {
+        at = std::min<std::size_t>(data.size(), unobserved - length_);
+        length_ += static_cast<std::uint32_t>(at);
+    }
+
+    // PERF: input bytes may alias the splitter, so the hot state lives in a local copy.
+    CdcSplitter local = *this;
+    while (at < data.size()) {
+        if (local.feed(data[at++])) {
+            *this = local;
+            length_ = 0;
+            return ChunkCut{.size = at, .complete = true};
+        }
+    }
+    *this = local;
+    return ChunkCut{.size = at, .complete = false};
 }
 
 }

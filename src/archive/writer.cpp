@@ -77,14 +77,18 @@ Writer::~Writer() {
     }
 }
 
+ChunkingParams Writer::chunkingOf(const WriterOptions& options) {
+    return ChunkingParams{
+        .policy = options.chunkPolicy,
+        .chunkSize = options.chunkSize,
+        .cdc = options.cdc,
+    };
+}
+
 Result<void> Writer::checkOptions(const WriterOptions& options) {
-    if (options.chunkPolicy == ChunkPolicy::Cdc) {
-        auto valid = validateCdcParams(options.cdc);
-        if (!valid) {
-            return valid;
-        }
-    } else if (options.chunkSize < minChunkSize || options.chunkSize > maxChunkSize) {
-        return fail(ErrorKind::LimitExceeded, "chunk size outside the supported range");
+    auto chunking = validateChunking(chunkingOf(options));
+    if (!chunking) {
+        return chunking;
     }
     if (options.workers == 0 || options.workers > maxWorkers) {
         return fail(ErrorKind::LimitExceeded, "worker count outside the supported range");
@@ -93,9 +97,11 @@ Result<void> Writer::checkOptions(const WriterOptions& options) {
 }
 
 Result<void> Writer::startPipeline() {
-    std::uint32_t buffer =
-        options_.chunkPolicy == ChunkPolicy::Cdc ? options_.cdc.max : options_.chunkSize;
-    auto pipeline = ChunkPipeline::create(options_.compression, buffer, options_.workers);
+    auto pipeline = ChunkPipeline::create(
+        options_.compression,
+        chunkingOf(options_).maxLength(),
+        options_.workers
+    );
     if (!pipeline) {
         return tl::unexpected<Error>(pipeline.error());
     }

@@ -45,6 +45,17 @@ struct SkippedPath {
     std::string_view reason;
 };
 
+struct PathStatus {
+    std::string target{};
+    std::uint64_t size = 0;
+    std::optional<std::int64_t> mtimeNanoseconds{};
+    std::optional<std::uint32_t> mode{};
+    WalkKind kind = WalkKind::Regular;
+};
+
+[[nodiscard]] Result<PathStatus>
+statPath(const std::filesystem::path& path, const Limits& limits = {});
+
 class TreeWalker {
   public:
     [[nodiscard]] static Result<TreeWalker>

@@ -3,6 +3,7 @@ add_library(bale_archive STATIC
     chunk.cpp
     chunk_codec.cpp
     chunk_pipeline.cpp
+    chunker.cpp
     commit.cpp
     compactor.cpp
     compactor_encrypted.cpp
