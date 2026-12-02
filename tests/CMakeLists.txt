@@ -56,6 +56,8 @@ add_executable(bale_tests
     formats/cab/reader_test.cpp
     formats/cab/tree_test.cpp
     formats/cpio/reader_test.cpp
+    formats/cpio/writer_test.cpp
+    formats/dvzip/writer_test.cpp
     formats/gzip/stream_test.cpp
     formats/iso/reader_test.cpp
     formats/iso/refuse_test.cpp
@@ -107,6 +109,7 @@ target_link_libraries(bale_tests PRIVATE
     bale_formats_ar
     bale_formats_cab
     bale_formats_cpio
+    bale_formats_dvzip
     bale_formats_rpm
     bale_formats_udf
     bale_formats_wim
