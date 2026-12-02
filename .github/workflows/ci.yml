@@ -65,12 +65,12 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-gcc=16.2.0-6
+            mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-python
 
       - name: Verify GCC 16
-        run: test "$(gcc -dumpfullversion)" = "16.2.0"
+        run: test "$(gcc -dumpfullversion | cut -d. -f1)" = "16"
 
       - name: Configure
         run: >
@@ -84,6 +84,102 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 60 --parallel 4
+
+  linux-arm64-gcc:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14
+
+      - name: Configure
+        env:
+          CC: gcc-14
+          CXX: g++-14
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBALE_WERROR=ON
+          -DBALE_LINK_COMPILE_COMMANDS=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel 4
+
+  zig-musl:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    name: zig-musl-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          --toolchain cmake/toolchains/zig.cmake
+          -DBALE_ZIG_TARGET=${{ matrix.arch }}-linux-musl
+          -DCMAKE_BUILD_TYPE=Release
+          -DBALE_WERROR=ON
+          -DBALE_LINK_COMPILE_COMMANDS=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel 4
+
+  zig-cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-linux-musl
+          - aarch64-linux-musl
+          - x86_64-windows-gnu
+          - x86_64-freebsd
+          - aarch64-freebsd
+          - x86_64-macos
+          - aarch64-macos
+    name: zig-cross-${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          --toolchain cmake/toolchains/zig.cmake
+          -DBALE_ZIG_TARGET=${{ matrix.target }}
+          -DCMAKE_BUILD_TYPE=Release
+          -DBALE_WERROR=ON
+          -DBALE_LINK_COMPILE_COMMANDS=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
 
   sanitize:
     runs-on: ubuntu-24.04

@@ -128,7 +128,11 @@ target_link_libraries(bale_tests PRIVATE
     bale_zstd
     doctest::doctest_with_main
 )
-doctest_discover_tests(bale_tests)
+if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+    add_test(NAME bale_tests COMMAND bale_tests)
+else()
+    doctest_discover_tests(bale_tests)
+endif()
 target_compile_definitions(
     bale_tests PRIVATE REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/reference"
 )

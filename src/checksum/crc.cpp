@@ -11,7 +11,7 @@
 #define BALE_CRC32C_X86 1
 #include <cpuid.h>
 #include <nmmintrin.h>
-#define BALE_CRC32C_TARGET [[gnu::target("sse4.2")]]
+#define BALE_CRC32C_TARGET [[gnu::target("sse4.2,crc32")]]
 #elif defined(__aarch64__)
 #define BALE_CRC32C_ARM 1
 #include <arm_acle.h>

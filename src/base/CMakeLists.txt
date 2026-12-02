@@ -4,8 +4,8 @@ target_compile_features(bale_base INTERFACE cxx_std_23)
 if(WIN32)
     target_compile_definitions(bale_base INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
-if(MINGW)
-    # NOTE: MinGW keeps <print>'s terminal helpers in the experimental
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # NOTE: libstdc++ on MinGW keeps <print>'s terminal helpers in its experimental
     # library; without it bale's console output fails to link.
     target_link_libraries(bale_base INTERFACE stdc++exp)
 endif()

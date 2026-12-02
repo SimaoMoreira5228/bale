@@ -118,7 +118,7 @@ Result<NodeInfo> inspect(const fs::path& path) {
 
     auto written = fs::last_write_time(path, error);
     if (!error) {
-        auto system = std::chrono::clock_cast<std::chrono::system_clock>(written);
+        auto system = std::chrono::file_clock::to_sys(written);
         auto since =
             std::chrono::duration_cast<std::chrono::nanoseconds>(system.time_since_epoch());
         info.mtimeNanoseconds = since.count();
