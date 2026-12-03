@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <thread>
 #include <utility>
 
@@ -18,16 +19,6 @@ constexpr std::size_t readSize = std::size_t{1} << 20;
 constexpr std::uint64_t segmentSize = std::uint64_t{8} << 20;
 constexpr std::uint64_t stepSize = std::uint64_t{8} << 20;
 constexpr std::uint64_t openCost = std::uint64_t{64} << 10;
-
-struct Scanned {
-    std::string path;
-    std::string target;
-    fs::path source;
-    std::uint64_t size = 0;
-    std::optional<std::int64_t> mtimeNanoseconds;
-    std::optional<std::uint32_t> mode;
-    EntryKind kind = EntryKind::Regular;
-};
 
 struct Segment {
     std::size_t entry = 0;
@@ -49,125 +40,31 @@ struct Lane {
     std::uint64_t done = 0;
     std::uint64_t pending = 0;
     std::uint64_t hashed = 0;
+    std::exception_ptr thrown;
 };
 
-fs::path joined(const fs::path& root, std::string_view relative) {
-    return root / fs::path(std::u8string(relative.begin(), relative.end()));
-}
+class Workers {
+  public:
+    Workers() = default;
+    Workers(const Workers&) = delete;
+    Workers& operator=(const Workers&) = delete;
 
-Scanned scannedFrom(const WalkEntry& entry, std::string path, fs::path source) {
-    Scanned scanned{
-        .path = std::move(path),
-        .target = std::string(entry.target),
-        .source = std::move(source),
-        .size = entry.size,
-        .mtimeNanoseconds = entry.mtimeNanoseconds,
-        .mode = entry.mode,
-    };
-    if (entry.kind == WalkKind::Directory) {
-        scanned.kind = EntryKind::Directory;
-    } else if (entry.kind == WalkKind::Symlink) {
-        scanned.kind = EntryKind::Symlink;
-    }
-    return scanned;
-}
-
-Result<void> walkInput(
-    const SourceInput& input,
-    const Limits& limits,
-    std::vector<Scanned>& out,
-    std::vector<SkippedPath>& skipped
-) {
-    WalkOptions options;
-    options.limits = limits;
-    options.hardLinks = false;
-    auto walker = TreeWalker::open(input.path, options);
-    if (!walker) {
-        return tl::unexpected<Error>(walker.error());
-    }
-
-    std::string prefix = input.name.empty() ? std::string() : input.name + '/';
-    while (true) {
-        auto next = walker->next();
-        if (!next) {
-            return tl::unexpected<Error>(next.error());
-        }
-        if (*next == nullptr) {
-            break;
-        }
-        if (out.size() >= limits.maxEntries) {
-            return fail(ErrorKind::LimitExceeded, "entry count limit exceeded");
-        }
-
-        const WalkEntry& entry = **next;
-        out.push_back(scannedFrom(entry, prefix + std::string(entry.path), {}));
-        if (entry.kind == WalkKind::Regular) {
-            out.back().source = joined(input.path, entry.path);
+    ~Workers() {
+        for (auto& thread : threads_) {
+            thread.join();
         }
     }
 
-    for (const auto& item : walker->skipped()) {
-        skipped.push_back(SkippedPath{.path = prefix + item.path, .reason = item.reason});
-    }
-    return {};
-}
-
-Result<void> collect(
-    const SourceInput& input,
-    const Limits& limits,
-    std::vector<Scanned>& out,
-    std::vector<SkippedPath>& skipped
-) {
-    if (input.name.find('/') != std::string::npos) {
-        return fail(ErrorKind::UnsafePath, "input name must be a single path component");
+    template <typename Task> void spawn(Task&& task) {
+        threads_.emplace_back(std::forward<Task>(task));
     }
 
-    auto status = statPath(input.path, limits);
-    if (!status) {
-        return tl::unexpected<Error>(status.error());
-    }
-    bool directory = status->kind == WalkKind::Directory;
-    if (input.name.empty() && !directory) {
-        return fail(ErrorKind::UnsafePath, "only a directory input may omit its name");
-    }
-
-    if (!input.name.empty()) {
-        WalkEntry root{
-            .target = status->target,
-            .size = status->size,
-            .mtimeNanoseconds = status->mtimeNanoseconds,
-            .mode = status->mode,
-            .kind = status->kind,
-        };
-        out.push_back(scannedFrom(root, input.name, input.path));
-    }
-    if (!directory) {
-        return {};
-    }
-    return walkInput(input, limits, out, skipped);
-}
-
-Result<void> checkTotals(const std::vector<Scanned>& entries, const Limits& limits) {
-    auto duplicate = std::ranges::adjacent_find(entries, {}, &Scanned::path);
-    if (duplicate != entries.end()) {
-        return fail(ErrorKind::Malformed, "two inputs produce the same path");
-    }
-
-    Budget budget(limits);
-    for (const auto& entry : entries) {
-        auto charged = budget.chargeEntry();
-        if (charged && entry.kind == EntryKind::Regular) {
-            charged = budget.chargeBytes(entry.size);
-        }
-        if (!charged) {
-            return charged;
-        }
-    }
-    return {};
-}
+  private:
+    std::vector<std::thread> threads_;
+};
 
 std::vector<Segment>
-planSegments(const std::vector<Scanned>& entries, const ChunkingParams& chunking) {
+planSegments(const std::vector<SourceEntry>& entries, const ChunkingParams& chunking) {
     std::uint64_t stride = 0;
     if (chunking.policy == archive::ChunkPolicy::Fixed) {
         stride = std::max<std::uint64_t>(1, segmentSize / chunking.chunkSize) * chunking.chunkSize;
@@ -175,7 +72,7 @@ planSegments(const std::vector<Scanned>& entries, const ChunkingParams& chunking
 
     std::vector<Segment> segments;
     for (std::size_t index = 0; index < entries.size(); ++index) {
-        const Scanned& entry = entries[index];
+        const SourceEntry& entry = entries[index];
         if (entry.kind != EntryKind::Regular) {
             continue;
         }
@@ -194,7 +91,7 @@ planSegments(const std::vector<Scanned>& entries, const ChunkingParams& chunking
     return segments;
 }
 
-Result<void> openSegment(Lane& lane, const Scanned& entry, Segment& segment) {
+Result<void> openSegment(Lane& lane, const SourceEntry& entry, Segment& segment) {
     auto file = File::openRegularNoFollow(entry.source);
     if (!file) {
         return meansSourceChanged(file.error()) ? sourceChanged(file.error().systemCode)
@@ -256,6 +153,7 @@ struct SourceScan::State {
     }
 
     void run(Lane& lane);
+    void guardedRun(Lane& lane) noexcept;
 
     [[nodiscard]] bool hashed() const {
         return !failed.load() && next.load() >= segments.size() &&
@@ -266,8 +164,7 @@ struct SourceScan::State {
 
     SourceOptions options;
     ChunkPacker packer;
-    std::vector<Scanned> scanned;
-    std::vector<SkippedPath> skipped;
+    SourceList sources;
     std::vector<Segment> segments;
     std::vector<Lane> lanes;
     std::atomic<std::size_t> next = 0;
@@ -284,7 +181,7 @@ void SourceScan::State::run(Lane& lane) {
                 return;
             }
             Segment& segment = segments[index];
-            auto opened = openSegment(lane, scanned[segment.entry], segment);
+            auto opened = openSegment(lane, sources.entries[segment.entry], segment);
             if (!opened) {
                 segment.error = opened.error();
                 failed.store(true);
@@ -316,6 +213,15 @@ void SourceScan::State::run(Lane& lane) {
     }
 }
 
+void SourceScan::State::guardedRun(Lane& lane) noexcept {
+    try {
+        run(lane);
+    } catch (...) {
+        lane.thrown = std::current_exception();
+        failed.store(true);
+    }
+}
+
 SourceScan::SourceScan(std::unique_ptr<State> state) : state_(std::move(state)) {
 }
 
@@ -340,19 +246,13 @@ SourceScan::start(std::span<const SourceInput> inputs, const SourceOptions& opti
     }
 
     auto state = std::make_unique<State>(options, std::move(*packer));
-    for (const auto& input : inputs) {
-        auto collected = collect(input, options.limits, state->scanned, state->skipped);
-        if (!collected) {
-            return tl::unexpected<Error>(collected.error());
-        }
+    auto sources = collectSources(inputs, options.limits);
+    if (!sources) {
+        return tl::unexpected<Error>(sources.error());
     }
-    std::ranges::sort(state->scanned, {}, &Scanned::path);
-    auto totals = checkTotals(state->scanned, options.limits);
-    if (!totals) {
-        return tl::unexpected<Error>(totals.error());
-    }
+    state->sources = std::move(*sources);
 
-    state->segments = planSegments(state->scanned, options.chunking);
+    state->segments = planSegments(state->sources.entries, options.chunking);
     for (const auto& segment : state->segments) {
         state->totalBytes += segment.length;
     }
@@ -381,15 +281,19 @@ Result<bool> SourceScan::step() {
     }
 
     if (!state.failed.load() && !busy.empty()) {
-        std::vector<std::thread> threads;
-        for (std::size_t index = 1; index < busy.size(); ++index) {
-            threads.emplace_back([&state, lane = busy[index]] {
-                state.run(*lane);
-            });
+        {
+            Workers workers;
+            for (std::size_t index = 1; index < busy.size(); ++index) {
+                workers.spawn([&state, lane = busy[index]] {
+                    state.guardedRun(*lane);
+                });
+            }
+            state.guardedRun(*busy.front());
         }
-        state.run(*busy.front());
-        for (auto& thread : threads) {
-            thread.join();
+        for (const Lane* lane : busy) {
+            if (lane->thrown) {
+                std::rethrow_exception(lane->thrown);
+            }
         }
     }
 
@@ -417,10 +321,10 @@ Result<ChunkSource> SourceScan::finish() && {
 
     std::vector<ChunkKey> chunks;
     std::vector<ManifestEntry> entries;
-    entries.reserve(state.scanned.size());
+    entries.reserve(state.sources.entries.size());
     auto segment = state.segments.begin();
-    for (std::size_t index = 0; index < state.scanned.size(); ++index) {
-        const Scanned& item = state.scanned[index];
+    for (std::size_t index = 0; index < state.sources.entries.size(); ++index) {
+        const SourceEntry& item = state.sources.entries[index];
         ManifestEntry& entry = entries.emplace_back();
         entry.path = item.path;
         entry.target = item.target;
@@ -448,15 +352,15 @@ Result<ChunkSource> SourceScan::finish() && {
     }
 
     std::vector<fs::path> files;
-    files.reserve(state.scanned.size());
-    for (auto& item : state.scanned) {
+    files.reserve(state.sources.entries.size());
+    for (auto& item : state.sources.entries) {
         files.push_back(std::move(item.source));
     }
     return ChunkSource(
         std::move(*manifest),
         std::move(state.packer),
         std::move(files),
-        std::move(state.skipped)
+        std::move(state.sources.skipped)
     );
 }
 

@@ -181,6 +181,29 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
+  zig-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Native Debug round trip
+        run: zig build test --summary all
+
+      - name: Static musl release round trip
+        run: zig build test -Dtarget=x86_64-linux-musl -Doptimize=fast --summary all
+
+      - name: Cross-link for Windows and macOS
+        run: |
+          zig build test-compile -Dtarget=x86_64-windows-gnu --summary all
+          zig build test-compile -Dtarget=aarch64-macos --summary all
+
   sanitize:
     runs-on: ubuntu-24.04
     steps:

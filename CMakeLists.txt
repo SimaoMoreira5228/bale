@@ -11,6 +11,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BALE_BUILD_TESTS "Build the bale test suite" ${PROJECT_IS_TOP_LEVEL})
+option(
+    BALE_BUILD_BUNDLE
+    "Merge the C API and its dependencies into one static library with install rules"
+    ${PROJECT_IS_TOP_LEVEL}
+)
 option(BALE_BUILD_BENCHMARKS "Build the bale micro-benchmarks" OFF)
 option(BALE_BUILD_FUZZERS "Build the libFuzzer targets with ASan and UBSan (Clang only)" OFF)
 option(BALE_WERROR "Treat compiler warnings as errors" OFF)
@@ -68,6 +73,10 @@ if(BALE_BUILD_FUZZERS)
 endif()
 
 add_subdirectory(src)
+
+if(BALE_BUILD_BUNDLE AND NOT BALE_USE_SYSTEM_CODECS)
+    include(cmake/Bundle.cmake)
+endif()
 
 if(BALE_BUILD_BENCHMARKS)
     add_subdirectory(bench)

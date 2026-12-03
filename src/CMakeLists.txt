@@ -1,6 +1,7 @@
 add_subdirectory(codecs)
 add_subdirectory(archive)
 add_subdirectory(base)
+add_subdirectory(capi)
 add_subdirectory(checksum)
 add_subdirectory(cli)
 add_subdirectory(crypto)

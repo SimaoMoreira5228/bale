@@ -88,6 +88,7 @@ add_executable(bale_tests
     security/case_fold_test.cpp
     transfer/chunk_source_test.cpp
     transfer/manifest_test.cpp
+    transfer/pack_test.cpp
     transfer/receiver_test.cpp
     transfer/stream_test.cpp
 )
@@ -158,4 +159,28 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
         COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/reference/differential_test.py
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/reference
     )
+endif()
+
+if(TARGET bale_static)
+    add_executable(bale_capi_test capi/roundtrip_test.c)
+    set_target_properties(bale_capi_test PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+        LINKER_LANGUAGE CXX
+    )
+    target_compile_options(bale_capi_test PRIVATE
+        -Wall -Wextra -Wpedantic $<$<BOOL:${BALE_WERROR}>:-Werror>
+    )
+    target_link_libraries(bale_capi_test PRIVATE bale_static)
+
+    if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+        add_test(
+            NAME capi.roundtrip
+            COMMAND ${CMAKE_COMMAND}
+                -DPROGRAM=$<TARGET_FILE:bale_capi_test>
+                "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
+                -DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/capi-scratch
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/capi/run_in_scratch.cmake
+        )
+    endif()
 endif()

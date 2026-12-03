@@ -1,0 +1,16 @@
+.{
+    .name = .bale,
+    .fingerprint = 0x0deef0ff258c590f,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "CMakeLists.txt",
+        "LICENSE",
+        "cmake",
+        "include",
+        "src",
+        "tests/capi",
+    },
+}

@@ -5,8 +5,10 @@ add_library(bale_transfer STATIC
     entry_codec.cpp
     entry_writer.cpp
     manifest.cpp
+    pack.cpp
     receiver.cpp
     source_scan.cpp
+    source_walk.cpp
     stream.cpp
     stream_receiver.cpp
     want.cpp
@@ -21,5 +23,11 @@ target_link_libraries(bale_transfer
         bale_fswalk
         bale_io
         bale_security
-    PRIVATE bale_codecs bale_warnings
+    PRIVATE
+        bale_codecs
+        bale_formats_cpio
+        bale_formats_dvzip
+        bale_formats_gzip
+        bale_formats_zip
+        bale_warnings
 )

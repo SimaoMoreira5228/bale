@@ -7,6 +7,7 @@
 #include "security/budget.hpp"
 #include "transfer/chunk_message.hpp"
 #include "transfer/manifest.hpp"
+#include "transfer/source_walk.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,11 +18,6 @@
 #include <vector>
 
 namespace bale::transfer {
-
-struct SourceInput {
-    std::filesystem::path path;
-    std::string name;
-};
 
 struct SourceOptions {
     ChunkingParams chunking;
