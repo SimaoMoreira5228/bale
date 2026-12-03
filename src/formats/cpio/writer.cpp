@@ -6,8 +6,6 @@ namespace bale::cpio {
 
 namespace {
 
-constexpr std::string_view odcMagic = "070707";
-
 constexpr std::uint32_t permissionBits = 07777;
 constexpr std::uint32_t regularType = 0100000;
 constexpr std::uint32_t directoryType = 0040000;
@@ -172,7 +170,7 @@ void Writer::appendHeader(const Fields& fields, std::string_view name) {
     field(0);
     record_.append(name);
     record_.push_back('\0');
-    appendPadding(namePadding(nameSize));
+    appendPadding(namePadding(Variant::Newc, nameSize));
 }
 
 Result<std::span<const std::byte>> Writer::encodeEntry(const WriteEntry& entry) {
@@ -224,7 +222,8 @@ Result<std::span<const std::byte>> Writer::encodeEntry(const WriteEntry& entry) 
     appendPadding(dataPad_);
     appendHeader(fields, name_);
 
-    std::uint64_t padding = options_.format == Format::Newc ? dataPadding(fields.size) : 0;
+    std::uint64_t padding =
+        options_.format == Format::Newc ? dataPadding(Variant::Newc, fields.size) : 0;
     if (symlink) {
         record_.append(entry.linkTarget);
         appendPadding(padding);

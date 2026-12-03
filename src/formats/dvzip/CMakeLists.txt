@@ -1,4 +1,5 @@
 add_library(bale_formats_dvzip STATIC
+    decoder.cpp
     writer.cpp
 )
 target_link_libraries(bale_formats_dvzip

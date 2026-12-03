@@ -9,12 +9,14 @@
 
 namespace bale::cpio {
 
+inline constexpr std::string_view odcMagic = "070707";
 inline constexpr std::string_view newcMagic = "070701";
 inline constexpr std::string_view crcMagic = "070702";
 
 inline constexpr std::string_view trailerName = "TRAILER!!!";
 
 inline constexpr std::size_t headerSize = 110;
+inline constexpr std::size_t odcHeaderSize = 76;
 inline constexpr std::size_t fieldLength = 8;
 
 inline constexpr std::size_t magicLength = 6;
@@ -52,6 +54,13 @@ enum class EntryKind : std::uint8_t {
     Other,
 };
 
+// NOTE: the layout is chosen by the magic, the first six bytes of a header.
+enum class Variant : std::uint8_t {
+    Odc,
+    Newc,
+    Crc,
+};
+
 struct Header {
     std::string_view name;
     std::uint64_t dataOffset = 0;
@@ -68,21 +77,33 @@ struct Header {
     std::uint32_t devMinor = 0;
     std::uint32_t check = 0;
     bool checksum = false;
+    Variant variant = Variant::Newc;
     EntryKind kind = EntryKind::Regular;
     bool trailer = false;
 };
 
 [[nodiscard]] bool looksLikeCpio(std::span<const std::byte> head);
 
+[[nodiscard]] Result<Variant> variantOf(std::span<const std::byte> head, std::uint64_t offset = 0);
+
+[[nodiscard]] constexpr std::size_t headerBytes(Variant variant) {
+    return variant == Variant::Odc ? odcHeaderSize : headerSize;
+}
+
+[[nodiscard]] Result<std::uint64_t>
+parseNameSize(std::span<const std::byte> header, std::uint64_t offset = 0);
+
 [[nodiscard]] Result<Header> parseHeader(
-    std::span<const std::byte, headerSize> header,
+    std::span<const std::byte> header,
     std::string_view name,
     std::uint64_t offset,
     std::uint64_t dataOffset
 );
 
-[[nodiscard]] std::uint64_t namePadding(std::uint64_t namesize);
+[[nodiscard]] std::uint64_t namePadding(Variant variant, std::uint64_t namesize);
 
-[[nodiscard]] std::uint64_t dataPadding(std::uint64_t size);
+[[nodiscard]] std::uint64_t dataPadding(Variant variant, std::uint64_t size);
+
+[[nodiscard]] bool namesRoot(std::string_view name);
 
 }

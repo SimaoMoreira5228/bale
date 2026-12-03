@@ -2,6 +2,8 @@
 
 #include "base/checked.hpp"
 
+#include <array>
+
 namespace bale::cpio {
 
 namespace {
@@ -38,6 +40,18 @@ Result<std::uint64_t> parseHex(std::span<const std::byte> field, std::uint64_t a
     return value;
 }
 
+Result<std::uint64_t> parseOctal(std::span<const std::byte> field, std::uint64_t at) {
+    std::uint64_t value = 0;
+    for (std::byte byte : field) {
+        auto digit = static_cast<char>(byte);
+        if (digit < '0' || digit > '7') {
+            return fail(ErrorKind::Malformed, "invalid cpio octal field", at);
+        }
+        value = (value << 3) | static_cast<std::uint64_t>(digit - '0');
+    }
+    return value;
+}
+
 EntryKind entryKind(std::uint32_t mode) {
     switch (mode & fileTypeMask) {
     case regularType:
@@ -61,27 +75,116 @@ EntryKind entryKind(std::uint32_t mode) {
 
 }
 
-bool looksLikeCpio(std::span<const std::byte> head) {
-    if (head.size() < newcMagic.size()) {
-        return false;
-    }
+namespace {
 
-    std::string_view magic(reinterpret_cast<const char*>(head.data()), newcMagic.size());
-    return magic == newcMagic || magic == crcMagic;
+struct OdcField {
+    std::size_t offset = 0;
+    std::size_t length = 0;
+};
+
+constexpr std::array<OdcField, 9> odcFields{{
+    {6, 6},
+    {12, 6},
+    {18, 6},
+    {24, 6},
+    {30, 6},
+    {36, 6},
+    {42, 6},
+    {48, 11},
+    {65, 11},
+}};
+
+constexpr OdcField odcNameSize{59, 6};
+
+Result<Header> parseOdc(std::span<const std::byte> body, std::uint64_t offset) {
+    std::array<std::uint64_t, odcFields.size()> values{};
+    for (std::size_t index = 0; index < odcFields.size(); ++index) {
+        const auto field = odcFields[index];
+        auto value = parseOctal(body.subspan(field.offset, field.length), offset + field.offset);
+        if (!value) {
+            return tl::unexpected<Error>(value.error());
+        }
+        values[index] = *value;
+    }
+    const auto [dev, ino, mode, uid, gid, nlink, rdev, mtime, size] = values;
+
+    Header parsed;
+    parsed.variant = Variant::Odc;
+    parsed.size = size;
+    parsed.ino = ino;
+    parsed.nlink = nlink;
+    parsed.uid = uid;
+    parsed.gid = gid;
+    parsed.mtimeSeconds = static_cast<std::int64_t>(mtime);
+    parsed.mode = static_cast<std::uint32_t>(mode);
+    parsed.fsMinor = static_cast<std::uint32_t>(dev);
+    parsed.devMajor = static_cast<std::uint32_t>(rdev >> 8);
+    parsed.devMinor = static_cast<std::uint32_t>(rdev & 0xFF);
+    parsed.kind = entryKind(parsed.mode);
+    return parsed;
+}
+
+}
+
+bool looksLikeCpio(std::span<const std::byte> head) {
+    return variantOf(head).has_value();
+}
+
+Result<Variant> variantOf(std::span<const std::byte> head, std::uint64_t offset) {
+    if (head.size() >= magicLength) {
+        std::string_view magic(reinterpret_cast<const char*>(head.data()), magicLength);
+        if (magic == odcMagic) {
+            return Variant::Odc;
+        }
+        if (magic == newcMagic) {
+            return Variant::Newc;
+        }
+        if (magic == crcMagic) {
+            return Variant::Crc;
+        }
+    }
+    return fail(ErrorKind::Malformed, "unknown cpio magic", offset);
+}
+
+Result<std::uint64_t> parseNameSize(std::span<const std::byte> header, std::uint64_t offset) {
+    auto variant = variantOf(header, offset);
+    if (!variant) {
+        return tl::unexpected<Error>(variant.error());
+    }
+    if (header.size() < headerBytes(*variant)) {
+        return fail(ErrorKind::Truncated, "cpio header is incomplete", offset);
+    }
+    if (*variant == Variant::Odc) {
+        auto field = header.subspan(odcNameSize.offset, odcNameSize.length);
+        return parseOctal(field, offset + odcNameSize.offset);
+    }
+    return parseHex(header.subspan(namesizeOffset, fieldLength), offset + namesizeOffset);
 }
 
 Result<Header> parseHeader(
-    std::span<const std::byte, headerSize> header,
+    std::span<const std::byte> header,
     std::string_view name,
     std::uint64_t offset,
     std::uint64_t dataOffset
 ) {
-    auto body = std::span<const std::byte>(header);
-    std::string_view magic(reinterpret_cast<const char*>(body.data()), magicLength);
-    if (magic != newcMagic && magic != crcMagic) {
-        return fail(ErrorKind::Malformed, "unknown cpio magic", offset);
+    auto variant = variantOf(header, offset);
+    if (!variant) {
+        return tl::unexpected<Error>(variant.error());
+    }
+    if (header.size() < headerBytes(*variant)) {
+        return fail(ErrorKind::Truncated, "cpio header is incomplete", offset);
+    }
+    if (*variant == Variant::Odc) {
+        auto parsed = parseOdc(header, offset);
+        if (parsed) {
+            parsed->name = name;
+            parsed->dataOffset = dataOffset;
+            parsed->trailer = name == trailerName;
+        }
+        return parsed;
     }
 
+    auto body = header;
     auto field = [&](std::size_t at) {
         return parseHex(body.subspan(at, fieldLength), offset + at);
     };
@@ -205,18 +308,26 @@ Result<Header> parseHeader(
     parsed.devMajor = *major;
     parsed.devMinor = *minor;
     parsed.check = *checksum;
-    parsed.checksum = magic == crcMagic;
+    parsed.checksum = *variant == Variant::Crc;
+    parsed.variant = *variant;
     parsed.kind = entryKind(*fileMode);
     parsed.trailer = name == trailerName;
     return parsed;
 }
 
-std::uint64_t namePadding(std::uint64_t namesize) {
-    return (4 - (headerSize + namesize) % 4) % 4;
+std::uint64_t namePadding(Variant variant, std::uint64_t namesize) {
+    return variant == Variant::Odc ? 0 : (4 - (headerSize + namesize) % 4) % 4;
 }
 
-std::uint64_t dataPadding(std::uint64_t size) {
-    return (4 - size % 4) % 4;
+std::uint64_t dataPadding(Variant variant, std::uint64_t size) {
+    return variant == Variant::Odc ? 0 : (4 - size % 4) % 4;
+}
+
+bool namesRoot(std::string_view name) {
+    while (name.starts_with("./")) {
+        name.remove_prefix(2);
+    }
+    return name == "." || name.empty();
 }
 
 }

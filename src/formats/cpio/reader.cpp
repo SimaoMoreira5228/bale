@@ -7,34 +7,6 @@
 
 namespace bale::cpio {
 
-namespace {
-
-Result<std::uint64_t> parseNamesize(std::span<const std::byte> header, std::uint64_t offset) {
-    std::uint64_t value = 0;
-    auto field = header.subspan(namesizeOffset, fieldLength);
-    for (std::byte byte : field) {
-        auto digit = static_cast<char>(byte);
-        std::uint64_t nibble = 0;
-        if (digit >= '0' && digit <= '9') {
-            nibble = static_cast<std::uint64_t>(digit - '0');
-        } else if (digit >= 'a' && digit <= 'f') {
-            nibble = static_cast<std::uint64_t>(digit - 'a') + 10;
-        } else if (digit >= 'A' && digit <= 'F') {
-            nibble = static_cast<std::uint64_t>(digit - 'A') + 10;
-        } else {
-            return fail(ErrorKind::Malformed, "invalid cpio hex field", offset + namesizeOffset);
-        }
-
-        if (value > (0xFFFFFFFFFFFFFFFFULL >> 4)) {
-            return fail(ErrorKind::Malformed, "cpio name size overflows", offset);
-        }
-        value = (value << 4) | nibble;
-    }
-    return value;
-}
-
-}
-
 Result<Reader> Reader::open(File file, const Limits& limits) {
     auto size = file.size();
     if (!size) {
@@ -111,23 +83,31 @@ Result<void> Reader::index(std::uint64_t fileSize) {
 }
 
 Result<bool> Reader::indexOne(std::uint64_t& offset, std::uint64_t fileSize) {
-    auto end = checkedAdd(offset, headerSize);
+    std::array<std::byte, headerSize> buffer{};
+    auto magicEnd = checkedAdd(offset, magicLength);
+    if (!magicEnd || *magicEnd > fileSize) {
+        return fail(ErrorKind::Truncated, "cpio archive ends inside a header", offset);
+    }
+    auto magicRead = file_.readExactAt(offset, std::span(buffer).first(magicLength));
+    if (!magicRead) {
+        return tl::unexpected<Error>(magicRead.error());
+    }
+    auto variant = variantOf(std::span(buffer).first(magicLength), offset);
+    if (!variant) {
+        return tl::unexpected<Error>(variant.error());
+    }
+
+    auto end = checkedAdd(offset, headerBytes(*variant));
     if (!end || *end > fileSize) {
         return fail(ErrorKind::Truncated, "cpio archive ends inside a header", offset);
     }
-
-    std::array<std::byte, headerSize> header{};
+    auto header = std::span(buffer).first(headerBytes(*variant));
     auto read = file_.readExactAt(offset, header);
     if (!read) {
         return tl::unexpected<Error>(read.error());
     }
 
-    std::string_view magicText(reinterpret_cast<const char*>(header.data()), magicLength);
-    if (magicText != newcMagic && magicText != crcMagic) {
-        return fail(ErrorKind::Malformed, "unknown cpio magic", offset);
-    }
-
-    auto namesize = parseNamesize(header, offset);
+    auto namesize = parseNameSize(header, offset);
     if (!namesize) {
         return tl::unexpected<Error>(namesize.error());
     }
@@ -168,7 +148,7 @@ Result<bool> Reader::indexOne(std::uint64_t& offset, std::uint64_t fileSize) {
         return fail(ErrorKind::Malformed, "cpio entry name contains NUL", offset);
     }
 
-    auto pad = namePadding(*namesize);
+    auto pad = namePadding(*variant, *namesize);
     auto dataOffset = checkedAdd(*nameEnd, pad);
     if (!dataOffset || *dataOffset > fileSize) {
         names_.pop_back();
@@ -216,7 +196,7 @@ Result<bool> Reader::indexOne(std::uint64_t& offset, std::uint64_t fileSize) {
         return fail(ErrorKind::Malformed, "cpio entry size overflows", offset);
     }
 
-    auto next = checkedAdd(*dataEnd, dataPadding(parsed->size));
+    auto next = checkedAdd(*dataEnd, dataPadding(*variant, parsed->size));
     if (!next || *next > fileSize) {
         names_.pop_back();
         return fail(ErrorKind::Truncated, "cpio entry data extends past end of file", offset);
@@ -245,7 +225,8 @@ Result<bool> Reader::indexOne(std::uint64_t& offset, std::uint64_t fileSize) {
         }
     );
 
-    if (parsed->kind == EntryKind::Regular && parsed->nlink > 1) {
+    // NOTE: odc stores the data with every link and truncates inode numbers.
+    if (*variant != Variant::Odc && parsed->kind == EntryKind::Regular && parsed->nlink > 1) {
         pending_.push_back(
             Pending{
                 .index = entries_.size() - 1,

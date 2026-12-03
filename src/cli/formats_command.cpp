@@ -143,7 +143,7 @@ constexpr std::array capabilities{
         .encryptWrite = false,
         .splitVolumes = false,
         .solid = false,
-        .notes = "read-only; SVR4 newc and crc headers, no odc or binary headers",
+        .notes = "read-only; SVR4 newc, crc and POSIX odc headers, no binary headers",
     },
     Capability{
         .format = "rpm",

@@ -10,7 +10,17 @@ namespace bale {
 
 namespace {
 
-constexpr int rawWindowBits = -15;
+constexpr int windowBitsOf(DeflateWrapper wrapper) {
+    switch (wrapper) {
+    case DeflateWrapper::Raw:
+        return -15;
+    case DeflateWrapper::Zlib:
+        return 15;
+    case DeflateWrapper::Gzip:
+        return 31;
+    }
+    return -15;
+}
 
 constexpr std::size_t maxStepBytes = std::numeric_limits<std::uint32_t>::max();
 
@@ -42,9 +52,9 @@ Inflater& Inflater::operator=(Inflater&& other) noexcept = default;
 
 Inflater::~Inflater() = default;
 
-Result<Inflater> Inflater::create() {
+Result<Inflater> Inflater::create(DeflateWrapper wrapper) {
     auto state = std::make_unique<State>();
-    int status = zng_inflateInit2(&state->stream, rawWindowBits);
+    int status = zng_inflateInit2(&state->stream, windowBitsOf(wrapper));
     if (status == Z_MEM_ERROR) {
         return fail(ErrorKind::LimitExceeded, "deflate decoder allocation failed");
     }

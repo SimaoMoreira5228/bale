@@ -1,6 +1,7 @@
 #include "formats/cpio/reader.hpp"
 
 #include "formats/cpio/cpio_fixture.hpp"
+#include "formats/cpio/writer.hpp"
 #include "formats/detect.hpp"
 #include "io/temp_file.hpp"
 
@@ -46,7 +47,7 @@ std::vector<std::byte> golden(std::string_view name) {
     return bytes;
 }
 
-Result<Reader> openBytes(std::span<const std::byte> bytes, const Limits& limits = {}) {
+Result<Reader> openBytes(std::span<const std::byte> bytes, const cpio::Limits& limits = {}) {
     bale::test::TempFile archive(bytes);
     REQUIRE(archive.ok());
     auto file = archive.open();
@@ -256,9 +257,9 @@ TEST_CASE("cpio reader rejects malformed archives") {
     shortMagic.truncate(3);
     CHECK(bad(shortMagic) == ErrorKind::Malformed);
 
-    ArchiveBuilder odcMagic;
-    odcMagic.raw("070707").raw(std::string(200, '\0'));
-    CHECK(bad(odcMagic) == ErrorKind::Malformed);
+    ArchiveBuilder asOdc;
+    asOdc.raw("070707").raw(std::string(200, '\0'));
+    CHECK(bad(asOdc) == ErrorKind::Malformed);
 
     auto hex = named("a.txt", "x");
     hex.magic = "07070x";
@@ -319,26 +320,26 @@ TEST_CASE("cpio reader enforces caller limits before allocating") {
     ArchiveBuilder builder;
     builder.entry(named("a.txt", "data")).entry(named("b.txt", "data")).trailer();
 
-    Limits entries;
+    cpio::Limits entries;
     entries.maxEntries = 1;
     auto listing = listArchive(builder.bytes(), entries);
     CHECK(listing.entries.empty());
     CHECK(errorKind(listing) == ErrorKind::LimitExceeded);
 
-    Limits names;
+    cpio::Limits names;
     names.maxNameBytes = 2;
     CHECK(errorKind(listArchive(builder.bytes(), names)) == ErrorKind::LimitExceeded);
 
-    Limits sizes;
+    cpio::Limits sizes;
     sizes.maxEntryBytes = 3;
     CHECK(errorKind(listArchive(builder.bytes(), sizes)) == ErrorKind::LimitExceeded);
 
-    Limits total;
+    cpio::Limits total;
     total.maxTotalBytes = 5;
     CHECK(errorKind(listArchive(builder.bytes(), total)) == ErrorKind::LimitExceeded);
 }
 
-TEST_CASE("looksLikeCpio detects newc headers and refuses odc and binary headers") {
+TEST_CASE("looksLikeCpio detects newc and odc headers and refuses binary headers") {
     CHECK(looksLikeCpio(
         std::array<std::byte, 6>{
             std::byte{'0'},
@@ -375,7 +376,7 @@ TEST_CASE("looksLikeCpio detects newc headers and refuses odc and binary headers
         std::byte{'0'},
         std::byte{'7'},
     };
-    CHECK_FALSE(looksLikeCpio(odc));
+    CHECK(looksLikeCpio(odc));
 
     std::array<std::byte, 2> binary{
         std::byte{0x71},
@@ -390,4 +391,37 @@ TEST_CASE("looksLikeCpio detects newc headers and refuses odc and binary headers
     REQUIRE(format);
     CHECK(*format == ArchiveFormat{.container = Container::Cpio});
     CHECK(name(*format) == "cpio");
+}
+
+TEST_CASE("odc archives are indexed and streamed like newc ones") {
+    std::string bytes;
+    auto sink = [&bytes](std::span<const std::byte> chunk) -> Result<void> {
+        bytes.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+        return {};
+    };
+    Writer writer(airdropOptions);
+    REQUIRE(writer.add({.path = "dir", .mode = 0755, .kind = EntryKind::Directory}, sink));
+    REQUIRE(writer.add({.path = "dir/a", .size = 5, .mtimeSeconds = 7, .mode = 0640}, sink));
+    REQUIRE(writer.write(std::as_bytes(std::span(std::string_view("hello"))), sink));
+    REQUIRE(writer.finish(sink));
+
+    bale::test::TempFile archive(std::as_bytes(std::span(bytes)));
+    auto file = archive.open();
+    REQUIRE(file);
+    auto reader = Reader::open(std::move(*file));
+    REQUIRE(reader);
+    REQUIRE(reader->entryCount() == 2);
+
+    const auto& entry = reader->entries()[1];
+    CHECK(entry.name == "./dir/a");
+    CHECK(entry.mtimeSeconds == 7);
+    CHECK((entry.mode & 0777) == 0640);
+
+    std::string data;
+    std::array<std::byte, 64> scratch{};
+    REQUIRE(reader->streamEntry(entry, scratch, [&data](std::span<const std::byte> chunk) {
+        data.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+        return Result<void>{};
+    }));
+    CHECK(data == "hello");
 }

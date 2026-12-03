@@ -1,4 +1,5 @@
 add_library(bale_formats_gzip STATIC
+    decoder.cpp
     header.cpp
     stream.cpp
 )

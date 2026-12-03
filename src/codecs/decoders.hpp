@@ -15,9 +15,15 @@ struct DecodeStep {
     bool finished = false;
 };
 
+enum class DeflateWrapper : std::uint8_t {
+    Raw,
+    Zlib,
+    Gzip,
+};
+
 class Inflater {
   public:
-    [[nodiscard]] static Result<Inflater> create();
+    [[nodiscard]] static Result<Inflater> create(DeflateWrapper wrapper = DeflateWrapper::Raw);
 
     Inflater(Inflater&& other) noexcept;
     Inflater& operator=(Inflater&& other) noexcept;
