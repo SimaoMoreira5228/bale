@@ -253,6 +253,10 @@ static bale_status finish_pack(bale_pack* pack) {
     return BALE_OK;
 }
 
+static int push_upload(void* context, const uint8_t* data, size_t size) {
+    return bale_upload_write(context, data, size, NULL) == BALE_OK ? 0 : 1;
+}
+
 static void packs(void) {
     bale_input input = {"tree", NULL};
     bale_pack* pack = NULL;
@@ -319,6 +323,59 @@ static void rejections(void) {
     bale_pack_destroy(NULL);
 }
 
+static void peer_receives(const uint8_t* big) {
+    bale_zip* zip = NULL;
+    bool done = false;
+    OK(bale_zip_open("tree.zip", NULL, &zip, &failure));
+    CHECK(bale_zip_get_totals(zip).files == 2);
+    CHECK(bale_zip_get_totals(zip).bytes == big_size + 6);
+    CHECK(bale_zip_extract_step(zip, &done, &failure) == BALE_ERROR_TRUNCATED);
+    OK(bale_zip_extract_start(zip, "unzipped", NULL, &failure));
+    while (!done) {
+        OK(bale_zip_extract_step(zip, &done, &failure));
+    }
+    CHECK(bale_zip_get_progress(zip).bytes == big_size + 6);
+    bale_zip_destroy(zip);
+    expect_file("unzipped/big.bin", big, big_size);
+
+    bale_upload* upload = NULL;
+    bale_pack* pack = NULL;
+    bale_input input = {"tree", "tree"};
+    OK(bale_upload_open("uploaded", NULL, &upload, &failure));
+    OK(bale_pack_cpio(&input, 1, BALE_PACK_DVZIP, push_upload, upload, NULL, &pack, &failure));
+    OK(finish_pack(pack));
+    OK(bale_upload_finish(upload, &failure));
+    bale_pack_destroy(pack);
+    bale_upload_destroy(upload);
+    expect_file("uploaded/tree/big.bin", big, big_size);
+
+    bale_destination* destination = NULL;
+    bale_entry entry = {0};
+    entry.kind = BALE_ENTRY_FILE;
+    OK(bale_destination_open("single", NULL, &destination, &failure));
+    entry.path = "../escape";
+    CHECK(bale_destination_begin(destination, &entry, &failure) == BALE_ERROR_UNSAFE_PATH);
+    entry.path = "dir/kept";
+    CHECK(bale_destination_write(destination, big, 1, &failure) == BALE_ERROR_INVALID_ARGUMENT);
+    OK(bale_destination_begin(destination, &entry, &failure));
+    OK(bale_destination_write(destination, big, 100, &failure));
+    OK(bale_destination_commit(destination, &failure));
+    CHECK(bale_destination_begin(destination, &entry, &failure) == BALE_ERROR_ALREADY_EXISTS);
+    entry.path = "dir/dropped";
+    OK(bale_destination_begin(destination, &entry, &failure));
+    OK(bale_destination_write(destination, big, 100, &failure));
+    OK(bale_destination_abort(destination, &failure));
+    OK(bale_destination_finish(destination, &failure));
+    CHECK(bale_destination_get_progress(destination).extracted == 1);
+    bale_destination_destroy(destination);
+    expect_file("single/dir/kept", big, 100);
+    CHECK(fopen("single/dir/dropped", "rb") == NULL);
+
+    bale_zip_destroy(NULL);
+    bale_upload_destroy(NULL);
+    bale_destination_destroy(NULL);
+}
+
 int main(void) {
     uint8_t* big = make_noise(big_size);
     CHECK(make_directory("tree") == 0);
@@ -331,6 +388,7 @@ int main(void) {
     manifest_round_trip(big);
     stream_round_trip(big);
     packs();
+    peer_receives(big);
 
     free(big);
     return 0;

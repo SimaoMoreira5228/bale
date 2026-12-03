@@ -155,6 +155,29 @@ Result<ExtractPolicy> policyFrom(const bale_extract_policy* policy) {
     return result;
 }
 
+Result<transfer::ManifestEntry> entryFrom(const bale_entry& entry) {
+    if (entry.path == nullptr) {
+        return fail(ErrorKind::UnsafePath, "entry path is null");
+    }
+    if (entry.kind < BALE_ENTRY_FILE || entry.kind > BALE_ENTRY_SYMLINK) {
+        return fail(ErrorKind::Unsupported, "unknown entry kind");
+    }
+
+    transfer::ManifestEntry result;
+    result.path = entry.path;
+    if (entry.target != nullptr) {
+        result.target = entry.target;
+    }
+    if (entry.has_mtime) {
+        result.mtimeNanoseconds = entry.mtime_nanoseconds;
+    }
+    if (entry.has_mode) {
+        result.mode = entry.mode;
+    }
+    result.kind = static_cast<transfer::EntryKind>(entry.kind);
+    return result;
+}
+
 Result<std::vector<transfer::SourceInput>> inputsFrom(const bale_input* inputs, std::size_t count) {
     if (inputs == nullptr && count != 0) {
         return fail(ErrorKind::UnsafePath, "inputs are null");

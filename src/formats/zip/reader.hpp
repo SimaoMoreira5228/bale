@@ -126,6 +126,27 @@ class Reader {
 
     [[nodiscard]] Result<std::uint64_t> dataOffset(const Entry& entry) const;
 
+    struct EntryStream {
+        Inflater* inflater = nullptr;
+        std::span<std::byte> input;
+        std::span<std::byte> output;
+        std::span<const std::byte> pending;
+        std::uint64_t dataStart = 0;
+        std::uint64_t position = 0;
+        std::uint64_t inputLeft = 0;
+        std::uint64_t outputLeft = 0;
+        Crc32 crc;
+        std::uint32_t expectedCrc = 0;
+        std::uint16_t method = 0;
+        bool streamEnded = false;
+        bool done = false;
+    };
+
+    // NOTE: a stream borrows the reader and scratch, and only the latest one may be advanced.
+    [[nodiscard]] Result<EntryStream> beginEntry(const Entry& entry, std::span<std::byte> scratch);
+
+    [[nodiscard]] Result<std::span<const std::byte>> nextChunk(EntryStream& stream);
+
     template <ChunkSink Sink>
     [[nodiscard]] Result<void>
     streamEntry(const Entry& entry, std::span<std::byte> scratch, Sink&& sink) {
@@ -154,24 +175,6 @@ class Reader {
     explicit Reader(File file) : file_(std::move(file)) {
     }
 
-    struct EntryStream {
-        Inflater* inflater = nullptr;
-        std::span<std::byte> input;
-        std::span<std::byte> output;
-        std::span<const std::byte> pending;
-        std::uint64_t dataStart = 0;
-        std::uint64_t position = 0;
-        std::uint64_t inputLeft = 0;
-        std::uint64_t outputLeft = 0;
-        Crc32 crc;
-        std::uint32_t expectedCrc = 0;
-        std::uint16_t method = 0;
-        bool streamEnded = false;
-        bool done = false;
-    };
-
-    [[nodiscard]] Result<EntryStream> beginEntry(const Entry& entry, std::span<std::byte> scratch);
-    [[nodiscard]] Result<std::span<const std::byte>> nextChunk(EntryStream& stream);
     [[nodiscard]] Result<std::span<const std::byte>> nextStored(EntryStream& stream);
     [[nodiscard]] Result<std::span<const std::byte>> nextDeflated(EntryStream& stream);
     [[nodiscard]] static Result<std::span<const std::byte>> finishEntry(EntryStream& stream);

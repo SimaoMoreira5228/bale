@@ -4,9 +4,10 @@ add_library(bale_extract STATIC
     extractor_posix.cpp
     extractor_windows.cpp
     extractor_windows_links.cpp
+    zip_entry.cpp
 )
 target_link_libraries(bale_extract
-    PUBLIC bale_base bale_io bale_security
+    PUBLIC bale_base bale_formats_zip bale_io bale_security
     PRIVATE bale_warnings
 )
 if(WIN32)

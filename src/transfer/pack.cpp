@@ -238,8 +238,8 @@ class ZipOutput {
         };
         if (entry.kind == EntryKind::Directory) {
             written.kind = zip::WriteKind::Directory;
-        } else if (entry.kind == EntryKind::Symlink) {
-            written.kind = zip::WriteKind::Symlink;
+            // NOTE: peers chmod each entry as it is extracted, before writing its children.
+            written.mode = entry.mode.value_or(0755) | 0700;
         }
         return writer_->add(written);
     }
@@ -456,7 +456,7 @@ Pack::zip(std::span<const SourceInput> inputs, const fs::path& output, const Lim
     }
 
     Output target(std::in_place_type<ZipOutput>, std::move(*writer), output);
-    SourceWalk walk(inputs, limits, output);
+    SourceWalk walk(inputs, limits, output, SourceLinks::FollowContained);
     return Pack(std::make_unique<State>(std::move(walk), std::move(target), limits));
 }
 

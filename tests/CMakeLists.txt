@@ -89,6 +89,7 @@ add_executable(bale_tests
     transfer/chunk_source_test.cpp
     transfer/manifest_test.cpp
     transfer/pack_test.cpp
+    transfer/peer_receive_test.cpp
     transfer/receiver_test.cpp
     transfer/stream_test.cpp
 )

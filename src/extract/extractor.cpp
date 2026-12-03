@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <random>
 #include <utility>
 
@@ -49,6 +50,21 @@ Result<void> checkComponent(std::string_view component) {
     return {};
 }
 
+}
+
+std::optional<std::int64_t> unixNanoseconds(std::int64_t seconds, std::uint32_t nanoseconds) {
+    constexpr std::int64_t perSecond = 1'000'000'000;
+    constexpr auto max = std::numeric_limits<std::int64_t>::max();
+    constexpr auto min = std::numeric_limits<std::int64_t>::min();
+    if (seconds > max / perSecond || seconds < min / perSecond) {
+        return std::nullopt;
+    }
+
+    const std::int64_t scaled = seconds * perSecond;
+    if (scaled > max - nanoseconds) {
+        return std::nullopt;
+    }
+    return scaled + nanoseconds;
 }
 
 OsHandle::OsHandle(OsHandle&& other) noexcept : native_(std::exchange(other.native_, invalid)) {

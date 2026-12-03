@@ -73,29 +73,6 @@ emitRecord(bale_stream_writer* writer, bale_bytes* record, bale_error* error, Em
     });
 }
 
-Result<transfer::ManifestEntry> entryFrom(const bale_entry& entry) {
-    if (entry.path == nullptr) {
-        return fail(ErrorKind::UnsafePath, "entry path is null");
-    }
-    if (entry.kind < BALE_ENTRY_FILE || entry.kind > BALE_ENTRY_SYMLINK) {
-        return fail(ErrorKind::Unsupported, "unknown entry kind");
-    }
-
-    transfer::ManifestEntry result;
-    result.path = entry.path;
-    if (entry.target != nullptr) {
-        result.target = entry.target;
-    }
-    if (entry.has_mtime) {
-        result.mtimeNanoseconds = entry.mtime_nanoseconds;
-    }
-    if (entry.has_mode) {
-        result.mode = entry.mode;
-    }
-    result.kind = static_cast<transfer::EntryKind>(entry.kind);
-    return result;
-}
-
 }
 
 bale_status bale_stream_writer_create(

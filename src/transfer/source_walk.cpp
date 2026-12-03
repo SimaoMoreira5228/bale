@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace bale::transfer {
@@ -57,16 +58,82 @@ Result<void> checkTotals(const std::vector<SourceEntry>& entries, const Limits& 
 SourceWalk::SourceWalk(
     std::span<const SourceInput> inputs,
     const Limits& limits,
-    fs::path exclude
-) : inputs_(inputs.begin(), inputs.end()), limits_(limits), exclude_(std::move(exclude)) {
+    fs::path exclude,
+    SourceLinks links
+) :
+    inputs_(inputs.begin(), inputs.end()), limits_(limits), exclude_(std::move(exclude)),
+    links_(links) {
 }
 
-void SourceWalk::add(SourceEntry entry) {
+void SourceWalk::resolveRoots() {
+    for (const auto& input : inputs_) {
+        std::error_code error;
+        fs::path root = fs::canonical(input.path, error);
+        if (!error) {
+            roots_.push_back(std::move(root));
+        }
+    }
+}
+
+std::optional<fs::path> SourceWalk::containedFile(const fs::path& link) const {
+    std::error_code error;
+    fs::path target = fs::canonical(link, error);
+    if (error || !fs::is_regular_file(target, error)) {
+        return std::nullopt;
+    }
+    // NOTE: the excluded file is the archive being written, which must not be packed into itself.
+    if (!exclude_.empty() && fs::equivalent(target, exclude_, error)) {
+        return std::nullopt;
+    }
+
+    const bool contained = std::ranges::any_of(roots_, [&target](const fs::path& root) {
+        return std::ranges::mismatch(root, target).in1 == root.end();
+    });
+    if (!contained) {
+        return std::nullopt;
+    }
+    return target;
+}
+
+Result<bool> SourceWalk::follow(SourceEntry& entry) {
+    auto target = containedFile(entry.source);
+    if (!target) {
+        list_.skipped.push_back(
+            SkippedPath{.path = entry.path, .reason = "symlink does not point at a packed file"}
+        );
+        return false;
+    }
+
+    auto status = statPath(*target, limits_);
+    if (!status) {
+        return tl::unexpected<Error>(status.error());
+    }
+    entry.kind = EntryKind::Regular;
+    entry.source = std::move(*target);
+    entry.target.clear();
+    entry.size = status->size;
+    entry.mode = status->mode;
+    entry.mtimeNanoseconds = status->mtimeNanoseconds;
+    return true;
+}
+
+Result<void> SourceWalk::add(SourceEntry entry) {
+    if (entry.kind == EntryKind::Symlink && links_ == SourceLinks::FollowContained) {
+        auto followed = follow(entry);
+        if (!followed) {
+            return tl::unexpected<Error>(followed.error());
+        }
+        if (!*followed) {
+            return {};
+        }
+    }
+
     if (entry.kind == EntryKind::Regular) {
         ++files_;
         bytes_ += entry.size;
     }
     list_.entries.push_back(std::move(entry));
+    return {};
 }
 
 Result<void> SourceWalk::openInput(const SourceInput& input) {
@@ -91,7 +158,10 @@ Result<void> SourceWalk::openInput(const SourceInput& input) {
             .mode = status->mode,
             .kind = status->kind,
         };
-        add(entryFrom(root, input.name, input.path));
+        auto added = add(entryFrom(root, input.name, input.path));
+        if (!added) {
+            return added;
+        }
     }
     if (!directory) {
         return {};
@@ -130,14 +200,17 @@ Result<void> SourceWalk::advance() {
 
     const WalkEntry& entry = **next;
     fs::path source;
-    if (entry.kind == WalkKind::Regular) {
+    if (entry.kind != WalkKind::Directory) {
         source = joined(inputs_[next_ - 1].path, entry.path);
     }
-    add(entryFrom(entry, prefix_ + std::string(entry.path), std::move(source)));
-    return {};
+    return add(entryFrom(entry, prefix_ + std::string(entry.path), std::move(source)));
 }
 
 Result<bool> SourceWalk::step() {
+    if (links_ == SourceLinks::FollowContained && next_ == 0) {
+        resolveRoots();
+    }
+
     for (std::size_t visited = 0; visited < stepEntries; ++visited) {
         if (walker_) {
             auto advanced = advance();

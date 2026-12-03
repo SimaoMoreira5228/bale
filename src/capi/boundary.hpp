@@ -5,6 +5,7 @@
 #include "extract/extractor.hpp"
 #include "security/budget.hpp"
 #include "transfer/chunk_source.hpp"
+#include "transfer/manifest.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +75,8 @@ bale_status guardHandle(Handle* handle, bale_error* out, Body&& body) noexcept {
 [[nodiscard]] Result<transfer::SourceOptions> optionsFrom(const bale_transfer_options* options);
 
 [[nodiscard]] Result<ExtractPolicy> policyFrom(const bale_extract_policy* policy);
+
+[[nodiscard]] Result<transfer::ManifestEntry> entryFrom(const bale_entry& entry);
 
 [[nodiscard]] Result<std::vector<transfer::SourceInput>>
 inputsFrom(const bale_input* inputs, std::size_t count);

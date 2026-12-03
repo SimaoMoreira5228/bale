@@ -5,6 +5,7 @@
 #include "cli/terminal_text.hpp"
 #include "cli/unlock.hpp"
 #include "extract/entry_filter.hpp"
+#include "extract/zip_entry.hpp"
 #include "formats/ar/reader.hpp"
 #include "formats/cab/reader.hpp"
 #include "formats/compressed/stream.hpp"
@@ -34,7 +35,6 @@ namespace {
 
 constexpr std::size_t extractChunkSize = std::size_t{256} * 1024;
 constexpr std::uint64_t maxSymlinkTargetBytes = 4096;
-constexpr std::int64_t nanosecondsPerSecond = 1'000'000'000;
 
 struct Tally {
     std::uint64_t extracted = 0;
@@ -167,21 +167,6 @@ class Session {
     std::optional<Error> lastFailure_;
 };
 
-[[nodiscard]] std::optional<std::int64_t>
-mtimeNanoseconds(std::int64_t seconds, std::uint32_t nanoseconds) {
-    constexpr auto max = std::numeric_limits<std::int64_t>::max();
-    constexpr auto min = std::numeric_limits<std::int64_t>::min();
-    if (seconds > max / nanosecondsPerSecond || seconds < min / nanosecondsPerSecond) {
-        return std::nullopt;
-    }
-
-    std::int64_t scaled = seconds * nanosecondsPerSecond;
-    if (scaled > max - nanoseconds) {
-        return std::nullopt;
-    }
-    return scaled + nanoseconds;
-}
-
 template <typename Stream>
 [[nodiscard]] Result<EntryResult> writeFile(
     Session& session,
@@ -215,7 +200,7 @@ extractTarEntry(Session& session, tar::Reader& reader, const tar::Entry& entry) 
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, entry.mtimeNanoseconds),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds, entry.mtimeNanoseconds),
     };
     switch (entry.kind) {
     case tar::EntryKind::Directory:
@@ -301,7 +286,7 @@ ExitCode extractSingleFile(std::string_view argument, OpenedArchive archive, Ses
     EntryMetadata metadata;
     const auto* header = stream->gzipHeader();
     if (header != nullptr && header->mtime != 0) {
-        metadata.mtimeNanoseconds = mtimeNanoseconds(header->mtime, 0);
+        metadata.mtimeNanoseconds = unixNanoseconds(header->mtime);
     }
 
     auto result = writeFile(session, *path, metadata, [&](auto&& sink) {
@@ -309,12 +294,6 @@ ExitCode extractSingleFile(std::string_view argument, OpenedArchive archive, Ses
     });
     session.record(path->path, result);
     return session.finish();
-}
-
-[[nodiscard]] bool isZipSymlink(const zip::Entry& entry) {
-    constexpr std::uint16_t fileTypeMask = 0170000;
-    constexpr std::uint16_t symlinkType = 0120000;
-    return entry.unixMode && (*entry.unixMode & fileTypeMask) == symlinkType;
 }
 
 [[nodiscard]] Result<EntryResult> extractZipEntry(
@@ -331,26 +310,14 @@ ExitCode extractSingleFile(std::string_view argument, OpenedArchive archive, Ses
         return filteredEntry();
     }
 
-    EntryMetadata metadata{
-        .mode = entry.unixMode ? std::optional<std::uint32_t>(*entry.unixMode) : std::nullopt,
-        .mtimeNanoseconds =
-            entry.modifiedUnixTime ? mtimeNanoseconds(*entry.modifiedUnixTime, 0) : std::nullopt,
-    };
+    EntryMetadata metadata = zipMetadata(entry);
     if (path->directory) {
         return session.extractor().createDirectory(*path, metadata);
     }
 
     if (isZipSymlink(entry)) {
-        if (entry.uncompressedSize > maxSymlinkTargetBytes) {
-            return fail(ErrorKind::LimitExceeded, "symlink target too long");
-        }
-
         std::string& target = session.linkTarget();
-        target.clear();
-        auto read = reader.streamEntry(entry, session.scratch(), [&target](auto chunk) {
-            target.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
-            return Result<void>{};
-        });
+        auto read = readZipLinkTarget(reader, entry, session.scratch(), target);
         if (!read) {
             return tl::unexpected<Error>(read.error());
         }
@@ -467,7 +434,7 @@ extractArEntry(Session& session, ar::Reader& reader, const ar::Entry& entry) {
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds),
     };
     return writeFile(session, *path, metadata, [&](auto&& sink) {
         return reader.streamEntry(entry, session.scratch(), sink);
@@ -492,6 +459,10 @@ ExitCode extractAr(std::string_view argument, File file, Session& session) {
 
 [[nodiscard]] Result<EntryResult>
 extractCpioEntry(Session& session, cpio::Reader& reader, const cpio::Entry& entry) {
+    if (entry.kind == cpio::EntryKind::Directory && cpio::namesRoot(entry.name)) {
+        return filteredEntry();
+    }
+
     auto path = session.path(entry.name);
     if (!path) {
         return tl::unexpected<Error>(path.error());
@@ -502,7 +473,7 @@ extractCpioEntry(Session& session, cpio::Reader& reader, const cpio::Entry& entr
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds),
     };
     switch (entry.kind) {
     case cpio::EntryKind::Directory:
@@ -600,7 +571,7 @@ extractRpmEntry(Session& session, rpm::Reader& reader, const rpm::Entry& entry) 
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds),
     };
     switch (entry.kind) {
     case rpm::EntryKind::Directory:
@@ -699,7 +670,7 @@ extractIsoEntry(Session& session, iso::Reader& reader, const iso::Entry& entry) 
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds),
     };
     switch (entry.kind) {
     case iso::EntryKind::Directory:
@@ -758,7 +729,7 @@ extractUdfEntry(Session& session, udf::Reader& reader, const udf::Entry& entry) 
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds),
     };
     switch (entry.kind) {
     case udf::EntryKind::Directory:
@@ -817,7 +788,7 @@ extractCabEntry(Session& session, cab::Reader& reader, const cab::Entry& entry) 
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds),
     };
     if (path->directory || entry.directory) {
         return session.extractor().createDirectory(*path, metadata);
@@ -855,7 +826,7 @@ extractWimEntry(Session& session, wim::Reader& reader, const wim::Entry& entry) 
 
     EntryMetadata metadata{
         .mode = entry.mode,
-        .mtimeNanoseconds = mtimeNanoseconds(entry.mtimeSeconds, 0),
+        .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds),
     };
     switch (entry.kind) {
     case wim::EntryKind::Directory:

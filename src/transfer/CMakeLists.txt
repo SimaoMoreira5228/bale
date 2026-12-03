@@ -2,6 +2,7 @@ add_library(bale_transfer STATIC
     chunk_message.cpp
     chunk_source.cpp
     chunk_store.cpp
+    cpio_receive.cpp
     entry_codec.cpp
     entry_writer.cpp
     manifest.cpp
@@ -12,6 +13,7 @@ add_library(bale_transfer STATIC
     stream.cpp
     stream_receiver.cpp
     want.cpp
+    zip_receive.cpp
 )
 target_link_libraries(bale_transfer
     PUBLIC

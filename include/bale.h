@@ -325,6 +325,82 @@ bale_status bale_stream_receiver_accept_chunk(
 bale_stream_status bale_stream_receiver_get_status(const bale_stream_receiver* receiver);
 void bale_stream_receiver_destroy(bale_stream_receiver* receiver);
 
+/*
+ * Receiving from peers that do not speak the transfer protocol. Everything written goes through the
+ * extract policy and each file appears only once complete. A failed or destroyed extraction leaves
+ * the entries finished before it.
+ */
+
+/* A received ZIP, as stock Magic Wormhole sends folders. */
+typedef struct bale_zip bale_zip;
+
+typedef struct bale_zip_totals {
+    uint64_t entries;
+    uint64_t files;
+    uint64_t bytes; /* uncompressed; extraction never writes more */
+} bale_zip_totals;
+
+/* Reads the directory only, refusing unsafe names and totals over limits. */
+bale_status
+bale_zip_open(const char* path, const bale_limits* limits, bale_zip** zip, bale_error* error);
+bale_zip_totals bale_zip_get_totals(const bale_zip* zip);
+bale_status bale_zip_extract_start(
+    bale_zip* zip,
+    const char* destination,
+    const bale_extract_policy* policy,
+    bale_error* error
+);
+bale_status bale_zip_extract_step(bale_zip* zip, bool* done, bale_error* error);
+bale_write_progress bale_zip_get_progress(const bale_zip* zip);
+void bale_zip_destroy(bale_zip* zip);
+
+/*
+ * An AirDrop upload body: cpio (odc or newc), plain, gzip or DVZip, told apart by its first bytes.
+ * Push it as it arrives; cancel by destroying. Totals announced by the sender are not part of the
+ * body, so bound them through policy->limits.
+ */
+typedef struct bale_upload bale_upload;
+
+bale_status bale_upload_open(
+    const char* destination,
+    const bale_extract_policy* policy,
+    bale_upload** upload,
+    bale_error* error
+);
+bale_status
+bale_upload_write(bale_upload* upload, const uint8_t* data, size_t size, bale_error* error);
+/* Call at the end of the body; fails if it was cut short. */
+bale_status bale_upload_finish(bale_upload* upload, bale_error* error);
+bale_write_progress bale_upload_get_progress(const bale_upload* upload);
+void bale_upload_destroy(bale_upload* upload);
+
+/*
+ * Single entries named by an untrusted peer. begin takes a relative path with '/' separators; a
+ * directory or symlink is created by begin but still needs commit. abort and destroy drop an
+ * uncommitted file. finish applies directory times.
+ */
+typedef struct bale_destination bale_destination;
+
+bale_status bale_destination_open(
+    const char* directory,
+    const bale_extract_policy* policy,
+    bale_destination** destination,
+    bale_error* error
+);
+bale_status
+bale_destination_begin(bale_destination* destination, const bale_entry* entry, bale_error* error);
+bale_status bale_destination_write(
+    bale_destination* destination,
+    const uint8_t* data,
+    size_t size,
+    bale_error* error
+);
+bale_status bale_destination_commit(bale_destination* destination, bale_error* error);
+bale_status bale_destination_abort(bale_destination* destination, bale_error* error);
+bale_status bale_destination_finish(bale_destination* destination, bale_error* error);
+bale_write_progress bale_destination_get_progress(const bale_destination* destination);
+void bale_destination_destroy(bale_destination* destination);
+
 /* Archives of files and folders for peers that do not speak the transfer protocol. */
 
 typedef struct bale_pack bale_pack;
@@ -351,7 +427,11 @@ typedef struct bale_pack_progress {
  * pack.
  */
 
-/* output_path must not exist; it is removed if the pack is destroyed before it is done. */
+/*
+ * output_path must not exist; it is removed if the pack is destroyed before it is done. Common ZIP
+ * readers write symlink entries as plain files, so a link to a file inside the inputs is packed as
+ * a copy of that file and any other link is reported as skipped.
+ */
 bale_status bale_pack_zip(
     const bale_input* inputs,
     size_t input_count,

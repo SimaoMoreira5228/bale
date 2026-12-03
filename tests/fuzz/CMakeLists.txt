@@ -6,6 +6,7 @@ set(bale_fuzz_targets
     fuzz_cab
     fuzz_codecs
     fuzz_cpio
+    fuzz_cpio_upload
     fuzz_crypto_aead
     fuzz_crypto_slots
     fuzz_detect

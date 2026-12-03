@@ -43,6 +43,14 @@ class EntryWriter {
 
     [[nodiscard]] Result<void> end();
 
+    void abort() {
+        file_.reset();
+    }
+
+    void skip() {
+        ++progress_.skipped;
+    }
+
     [[nodiscard]] Result<void> finish() {
         return extractor_->finish();
     }

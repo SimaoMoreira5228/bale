@@ -35,12 +35,19 @@ struct SourceList {
     std::vector<SkippedPath> skipped;
 };
 
+// NOTE: FollowContained turns a link to a file inside the inputs into that file and skips others.
+enum class SourceLinks : std::uint8_t {
+    Keep,
+    FollowContained,
+};
+
 class SourceWalk {
   public:
     SourceWalk(
         std::span<const SourceInput> inputs,
         const Limits& limits,
-        std::filesystem::path exclude = {}
+        std::filesystem::path exclude = {},
+        SourceLinks links = SourceLinks::Keep
     );
 
     [[nodiscard]] Result<bool> step();
@@ -64,11 +71,17 @@ class SourceWalk {
   private:
     [[nodiscard]] Result<void> openInput(const SourceInput& input);
     [[nodiscard]] Result<void> advance();
-    void add(SourceEntry entry);
+    void resolveRoots();
+    [[nodiscard]] Result<void> add(SourceEntry entry);
+    [[nodiscard]] Result<bool> follow(SourceEntry& entry);
+    [[nodiscard]] std::optional<std::filesystem::path>
+    containedFile(const std::filesystem::path& link) const;
 
     std::vector<SourceInput> inputs_;
     Limits limits_;
     std::filesystem::path exclude_;
+    SourceLinks links_;
+    std::vector<std::filesystem::path> roots_;
     SourceList list_;
     std::optional<TreeWalker> walker_;
     std::string prefix_;

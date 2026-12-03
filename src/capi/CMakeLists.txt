@@ -2,6 +2,7 @@ add_library(bale_capi STATIC
     boundary.cpp
     manifest.cpp
     pack.cpp
+    peer.cpp
     receiver.cpp
     source.cpp
     stream.cpp

@@ -72,6 +72,9 @@ struct EntryMetadata {
     std::optional<std::int64_t> mtimeNanoseconds;
 };
 
+[[nodiscard]] std::optional<std::int64_t>
+unixNanoseconds(std::int64_t seconds, std::uint32_t nanoseconds = 0);
+
 enum class EntryOutcome : std::uint8_t {
     Extracted,
     Skipped,
