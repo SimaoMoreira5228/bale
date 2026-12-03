@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace bale::transfer {
@@ -34,7 +35,46 @@ struct SourceList {
     std::vector<SkippedPath> skipped;
 };
 
-[[nodiscard]] Result<SourceList>
-collectSources(std::span<const SourceInput> inputs, const Limits& limits);
+class SourceWalk {
+  public:
+    SourceWalk(
+        std::span<const SourceInput> inputs,
+        const Limits& limits,
+        std::filesystem::path exclude = {}
+    );
+
+    [[nodiscard]] Result<bool> step();
+
+    [[nodiscard]] std::uint64_t entries() const {
+        return list_.entries.size();
+    }
+
+    [[nodiscard]] std::uint64_t files() const {
+        return files_;
+    }
+
+    [[nodiscard]] std::uint64_t bytes() const {
+        return bytes_;
+    }
+
+    [[nodiscard]] SourceList take() && {
+        return std::move(list_);
+    }
+
+  private:
+    [[nodiscard]] Result<void> openInput(const SourceInput& input);
+    [[nodiscard]] Result<void> advance();
+    void add(SourceEntry entry);
+
+    std::vector<SourceInput> inputs_;
+    Limits limits_;
+    std::filesystem::path exclude_;
+    SourceList list_;
+    std::optional<TreeWalker> walker_;
+    std::string prefix_;
+    std::size_t next_ = 0;
+    std::uint64_t files_ = 0;
+    std::uint64_t bytes_ = 0;
+};
 
 }

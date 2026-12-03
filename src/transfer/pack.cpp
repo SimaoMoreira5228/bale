@@ -270,18 +270,6 @@ class ZipOutput {
 
 using Output = std::variant<ZipOutput, CpioOutput>;
 
-Result<SourceList> collectPackable(std::span<const SourceInput> inputs, const Limits& limits) {
-    auto sources = collectSources(inputs, limits);
-    if (!sources) {
-        return sources;
-    }
-    auto paths = checkPaths(sources->entries, limits);
-    if (!paths) {
-        return tl::unexpected<Error>(paths.error());
-    }
-    return sources;
-}
-
 Result<Compressor> makeCompressor(PackCompression compression) {
     if (compression == PackCompression::Dvzip) {
         auto writer = dvzip::Writer::create();
@@ -301,19 +289,17 @@ Result<Compressor> makeCompressor(PackCompression compression) {
 }
 
 struct Pack::State {
-    State(SourceList list, Output target) :
-        sources(std::move(list)), output(std::move(target)), buffer(readSize) {
-        for (const auto& entry : sources.entries) {
-            totals.totalBytes += entry.size;
-            totals.totalFiles += entry.kind == EntryKind::Regular ? 1 : 0;
-        }
-        totals.totalEntries = sources.entries.size();
+    State(SourceWalk listing, Output target, const Limits& chosen) :
+        walk(std::move(listing)), limits(chosen), output(std::move(target)), buffer(readSize) {
     }
 
+    [[nodiscard]] Result<void> list();
     [[nodiscard]] Result<bool> advance();
     [[nodiscard]] Result<void> begin(const SourceEntry& entry);
     [[nodiscard]] Result<std::uint64_t> copy(const SourceEntry& entry, std::uint64_t budget);
 
+    std::optional<SourceWalk> walk;
+    Limits limits;
     SourceList sources;
     Output output;
     std::vector<std::byte> buffer;
@@ -378,7 +364,33 @@ Result<std::uint64_t> Pack::State::copy(const SourceEntry& entry, std::uint64_t 
     return std::uint64_t{want};
 }
 
+Result<void> Pack::State::list() {
+    auto listed = walk->step();
+    if (!listed) {
+        return tl::unexpected<Error>(listed.error());
+    }
+    totals.totalBytes = walk->bytes();
+    totals.totalFiles = walk->files();
+    totals.totalEntries = walk->entries();
+    if (!*listed) {
+        return {};
+    }
+
+    sources = std::move(*walk).take();
+    walk.reset();
+    totals.listed = true;
+    return checkPaths(sources.entries, limits);
+}
+
 Result<bool> Pack::State::advance() {
+    if (walk) {
+        auto listed = list();
+        if (!listed) {
+            return tl::unexpected<Error>(listed.error());
+        }
+        return false;
+    }
+
     std::uint64_t budget = stepSize;
     while (budget != 0 && index < sources.entries.size()) {
         const SourceEntry& entry = sources.entries[index];
@@ -432,11 +444,6 @@ Pack::~Pack() = default;
 
 Result<Pack>
 Pack::zip(std::span<const SourceInput> inputs, const fs::path& output, const Limits& limits) {
-    auto sources = collectPackable(inputs, limits);
-    if (!sources) {
-        return tl::unexpected<Error>(sources.error());
-    }
-
     auto file = File::createNew(output);
     if (!file) {
         return tl::unexpected<Error>(file.error());
@@ -447,8 +454,10 @@ Pack::zip(std::span<const SourceInput> inputs, const fs::path& output, const Lim
         fs::remove(output, ignored);
         return tl::unexpected<Error>(writer.error());
     }
+
     Output target(std::in_place_type<ZipOutput>, std::move(*writer), output);
-    return Pack(std::make_unique<State>(std::move(*sources), std::move(target)));
+    SourceWalk walk(inputs, limits, output);
+    return Pack(std::make_unique<State>(std::move(walk), std::move(target), limits));
 }
 
 Result<Pack> Pack::cpio(
@@ -457,17 +466,14 @@ Result<Pack> Pack::cpio(
     PackSink sink,
     const Limits& limits
 ) {
-    auto sources = collectPackable(inputs, limits);
-    if (!sources) {
-        return tl::unexpected<Error>(sources.error());
-    }
     auto compressor = makeCompressor(compression);
     if (!compressor) {
         return tl::unexpected<Error>(compressor.error());
     }
 
     Output target(std::in_place_type<CpioOutput>, std::move(*compressor), std::move(sink));
-    return Pack(std::make_unique<State>(std::move(*sources), std::move(target)));
+    SourceWalk walk(inputs, limits);
+    return Pack(std::make_unique<State>(std::move(walk), std::move(target), limits));
 }
 
 Result<bool> Pack::step() {

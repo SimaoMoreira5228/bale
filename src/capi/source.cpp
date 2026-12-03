@@ -32,7 +32,7 @@ namespace {
 
 bale_scan_progress progressOf(const transfer::SourceScan& scan) {
     auto progress = scan.progress();
-    return {progress.hashedBytes, progress.totalBytes};
+    return {progress.hashedBytes, progress.totalBytes, progress.entries, progress.listed};
 }
 
 }

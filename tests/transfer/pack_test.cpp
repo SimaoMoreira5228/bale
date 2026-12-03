@@ -147,14 +147,15 @@ TEST_CASE("a packed ZIP holds the folder contents and an unfinished one is remov
         auto abandoned = Pack::zip(inputs, output);
         REQUIRE(abandoned);
         REQUIRE(abandoned->step());
+        CHECK(abandoned->progress().listed);
         CHECK(fs::exists(output));
     }
     CHECK_FALSE(fs::exists(output));
 
     auto pack = Pack::zip(inputs, output);
     REQUIRE(pack);
-    CHECK(pack->progress().totalFiles == 3);
     drive(*pack);
+    CHECK(pack->progress().totalFiles == 3);
     CHECK(pack->progress().outputBytes == fs::file_size(output));
 
     auto clash = Pack::zip(inputs, output);
@@ -193,6 +194,27 @@ TEST_CASE("a packed ZIP holds the folder contents and an unfinished one is remov
     CHECK(found == expected);
 }
 
+TEST_CASE("a large tree is listed over several steps without packing the output into itself") {
+    test::TempPath temp;
+    auto root = temp.path() / "tree";
+    fs::create_directories(root);
+    for (int index = 0; index < 1200; ++index) {
+        std::ofstream(root / std::to_string(index)) << index;
+    }
+    std::vector<SourceInput> inputs{{root, ""}};
+
+    auto pack = Pack::zip(inputs, root / "out.zip");
+    REQUIRE(pack);
+    REQUIRE(pack->step());
+    CHECK_FALSE(pack->progress().listed);
+    CHECK(pack->progress().totalEntries > 0);
+    CHECK(pack->progress().totalEntries < 1200);
+    drive(*pack);
+    CHECK(pack->progress().totalEntries == 1200);
+    REQUIRE(pack->skipped().size() == 1);
+    CHECK(pack->skipped()[0].path == "out.zip");
+}
+
 TEST_CASE("packed cpio decodes from both compressions") {
     test::TempPath temp;
     makeTree(temp.path() / "tree");
@@ -225,6 +247,7 @@ TEST_CASE("a refusing sink fails the pack for good") {
         return 7;
     });
     REQUIRE(pack);
+    REQUIRE(pack->step());
     auto first = pack->step();
     REQUIRE_FALSE(first);
     CHECK(first.error().systemCode == 7);

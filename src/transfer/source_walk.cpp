@@ -10,6 +10,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr std::size_t stepEntries = 512;
+
 fs::path joined(const fs::path& root, std::string_view relative) {
     return root / fs::path(std::u8string(relative.begin(), relative.end()));
 }
@@ -29,71 +31,6 @@ SourceEntry entryFrom(const WalkEntry& walked, std::string path, fs::path source
         entry.kind = EntryKind::Symlink;
     }
     return entry;
-}
-
-Result<void> walkInput(const SourceInput& input, const Limits& limits, SourceList& out) {
-    WalkOptions options;
-    options.limits = limits;
-    options.hardLinks = false;
-    auto walker = TreeWalker::open(input.path, options);
-    if (!walker) {
-        return tl::unexpected<Error>(walker.error());
-    }
-
-    std::string prefix = input.name.empty() ? std::string() : input.name + '/';
-    while (true) {
-        auto next = walker->next();
-        if (!next) {
-            return tl::unexpected<Error>(next.error());
-        }
-        if (*next == nullptr) {
-            break;
-        }
-        if (out.entries.size() >= limits.maxEntries) {
-            return fail(ErrorKind::LimitExceeded, "entry count limit exceeded");
-        }
-
-        const WalkEntry& entry = **next;
-        out.entries.push_back(entryFrom(entry, prefix + std::string(entry.path), {}));
-        if (entry.kind == WalkKind::Regular) {
-            out.entries.back().source = joined(input.path, entry.path);
-        }
-    }
-
-    for (const auto& item : walker->skipped()) {
-        out.skipped.push_back(SkippedPath{.path = prefix + item.path, .reason = item.reason});
-    }
-    return {};
-}
-
-Result<void> collect(const SourceInput& input, const Limits& limits, SourceList& out) {
-    if (input.name.find('/') != std::string::npos) {
-        return fail(ErrorKind::UnsafePath, "input name must be a single path component");
-    }
-
-    auto status = statPath(input.path, limits);
-    if (!status) {
-        return tl::unexpected<Error>(status.error());
-    }
-    bool directory = status->kind == WalkKind::Directory;
-    if (input.name.empty() && !directory) {
-        return fail(ErrorKind::UnsafePath, "only a directory input may omit its name");
-    }
-
-    if (!input.name.empty()) {
-        WalkEntry root{
-            .target = status->target,
-            .size = status->size,
-            .mtimeNanoseconds = status->mtimeNanoseconds,
-            .mode = status->mode,
-            .kind = status->kind,
-        };
-        out.entries.push_back(entryFrom(root, input.name, input.path));
-    }
-    if (!directory) {
-        return {};
-    }
-    return walkInput(input, limits, out);
 }
 
 Result<void> checkTotals(const std::vector<SourceEntry>& entries, const Limits& limits) {
@@ -117,21 +54,116 @@ Result<void> checkTotals(const std::vector<SourceEntry>& entries, const Limits& 
 
 }
 
-Result<SourceList> collectSources(std::span<const SourceInput> inputs, const Limits& limits) {
-    SourceList list;
-    for (const auto& input : inputs) {
-        auto collected = collect(input, limits, list);
-        if (!collected) {
-            return tl::unexpected<Error>(collected.error());
-        }
+SourceWalk::SourceWalk(
+    std::span<const SourceInput> inputs,
+    const Limits& limits,
+    fs::path exclude
+) : inputs_(inputs.begin(), inputs.end()), limits_(limits), exclude_(std::move(exclude)) {
+}
+
+void SourceWalk::add(SourceEntry entry) {
+    if (entry.kind == EntryKind::Regular) {
+        ++files_;
+        bytes_ += entry.size;
+    }
+    list_.entries.push_back(std::move(entry));
+}
+
+Result<void> SourceWalk::openInput(const SourceInput& input) {
+    if (input.name.find('/') != std::string::npos) {
+        return fail(ErrorKind::UnsafePath, "input name must be a single path component");
     }
 
-    std::ranges::sort(list.entries, {}, &SourceEntry::path);
-    auto totals = checkTotals(list.entries, limits);
+    auto status = statPath(input.path, limits_);
+    if (!status) {
+        return tl::unexpected<Error>(status.error());
+    }
+    bool directory = status->kind == WalkKind::Directory;
+    if (input.name.empty() && !directory) {
+        return fail(ErrorKind::UnsafePath, "only a directory input may omit its name");
+    }
+
+    if (!input.name.empty()) {
+        WalkEntry root{
+            .target = status->target,
+            .size = status->size,
+            .mtimeNanoseconds = status->mtimeNanoseconds,
+            .mode = status->mode,
+            .kind = status->kind,
+        };
+        add(entryFrom(root, input.name, input.path));
+    }
+    if (!directory) {
+        return {};
+    }
+
+    WalkOptions options;
+    options.limits = limits_;
+    options.exclude = exclude_;
+    options.hardLinks = false;
+    auto walker = TreeWalker::open(input.path, options);
+    if (!walker) {
+        return tl::unexpected<Error>(walker.error());
+    }
+    walker_.emplace(std::move(*walker));
+    prefix_ = input.name.empty() ? std::string() : input.name + '/';
+    return {};
+}
+
+Result<void> SourceWalk::advance() {
+    auto next = walker_->next();
+    if (!next) {
+        return tl::unexpected<Error>(next.error());
+    }
+    if (*next == nullptr) {
+        for (const auto& item : walker_->skipped()) {
+            list_.skipped.push_back(
+                SkippedPath{.path = prefix_ + item.path, .reason = item.reason}
+            );
+        }
+        walker_.reset();
+        return {};
+    }
+    if (list_.entries.size() >= limits_.maxEntries) {
+        return fail(ErrorKind::LimitExceeded, "entry count limit exceeded");
+    }
+
+    const WalkEntry& entry = **next;
+    fs::path source;
+    if (entry.kind == WalkKind::Regular) {
+        source = joined(inputs_[next_ - 1].path, entry.path);
+    }
+    add(entryFrom(entry, prefix_ + std::string(entry.path), std::move(source)));
+    return {};
+}
+
+Result<bool> SourceWalk::step() {
+    for (std::size_t visited = 0; visited < stepEntries; ++visited) {
+        if (walker_) {
+            auto advanced = advance();
+            if (!advanced) {
+                return tl::unexpected<Error>(advanced.error());
+            }
+            continue;
+        }
+        if (next_ == inputs_.size()) {
+            break;
+        }
+        auto opened = openInput(inputs_[next_++]);
+        if (!opened) {
+            return tl::unexpected<Error>(opened.error());
+        }
+    }
+    if (walker_ || next_ != inputs_.size()) {
+        return false;
+    }
+
+    std::ranges::sort(list_.entries, {}, &SourceEntry::path);
+    auto totals = checkTotals(list_.entries, limits_);
     if (!totals) {
         return tl::unexpected<Error>(totals.error());
     }
-    return list;
+    return true;
 }
 
 }

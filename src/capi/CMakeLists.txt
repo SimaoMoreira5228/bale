@@ -1,5 +1,6 @@
 add_library(bale_capi STATIC
     boundary.cpp
+    manifest.cpp
     pack.cpp
     receiver.cpp
     source.cpp

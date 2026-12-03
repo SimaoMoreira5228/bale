@@ -101,6 +101,15 @@ Result<transfer::SourceOptions> optionsFrom(const bale_transfer_options* options
     default:
         return fail(ErrorKind::Unsupported, "unknown codec");
     }
+    switch (options->chunking) {
+    case BALE_CHUNKING_FIXED:
+        break;
+    case BALE_CHUNKING_CONTENT_DEFINED:
+        result.chunking.policy = archive::ChunkPolicy::Cdc;
+        break;
+    default:
+        return fail(ErrorKind::Unsupported, "unknown chunking policy");
+    }
     if (options->level != 0) {
         result.compression.level = options->level;
     }

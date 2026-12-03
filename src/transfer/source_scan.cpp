@@ -152,11 +152,14 @@ struct SourceScan::State {
         options(chosen), packer(std::move(created)) {
     }
 
+    [[nodiscard]] Result<bool> advance();
+    [[nodiscard]] Result<void> list();
+    [[nodiscard]] Result<bool> hash();
     void run(Lane& lane);
     void guardedRun(Lane& lane) noexcept;
 
     [[nodiscard]] bool hashed() const {
-        return !failed.load() && next.load() >= segments.size() &&
+        return !walk && !failed.load() && next.load() >= segments.size() &&
             std::ranges::all_of(lanes, [](const Lane& lane) {
                 return lane.segment == nullptr;
             });
@@ -164,6 +167,8 @@ struct SourceScan::State {
 
     SourceOptions options;
     ChunkPacker packer;
+    std::optional<SourceWalk> walk;
+    std::optional<Error> failure;
     SourceList sources;
     std::vector<Segment> segments;
     std::vector<Lane> lanes;
@@ -246,32 +251,40 @@ SourceScan::start(std::span<const SourceInput> inputs, const SourceOptions& opti
     }
 
     auto state = std::make_unique<State>(options, std::move(*packer));
-    auto sources = collectSources(inputs, options.limits);
-    if (!sources) {
-        return tl::unexpected<Error>(sources.error());
-    }
-    state->sources = std::move(*sources);
-
-    state->segments = planSegments(state->sources.entries, options.chunking);
-    for (const auto& segment : state->segments) {
-        state->totalBytes += segment.length;
-    }
-
-    std::size_t laneCount = std::min<std::size_t>(options.workers, state->segments.size());
-    state->lanes.reserve(laneCount);
-    for (std::size_t index = 0; index < laneCount; ++index) {
-        state->lanes.emplace_back(options.chunking);
-    }
+    state->walk.emplace(inputs, options.limits);
     return SourceScan(std::move(state));
 }
 
-Result<bool> SourceScan::step() {
-    State& state = *state_;
-    std::size_t claimed = std::min(state.next.load(), state.segments.size());
-    std::size_t unclaimed = state.segments.size() - claimed;
+Result<void> SourceScan::State::list() {
+    auto listed = walk->step();
+    if (!listed) {
+        return tl::unexpected<Error>(listed.error());
+    }
+    if (!*listed) {
+        return {};
+    }
+
+    sources = std::move(*walk).take();
+    walk.reset();
+    segments = planSegments(sources.entries, options.chunking);
+    for (const auto& segment : segments) {
+        totalBytes += segment.length;
+    }
+
+    std::size_t laneCount = std::min<std::size_t>(options.workers, segments.size());
+    lanes.reserve(laneCount);
+    for (std::size_t index = 0; index < laneCount; ++index) {
+        lanes.emplace_back(options.chunking);
+    }
+    return {};
+}
+
+Result<bool> SourceScan::State::hash() {
+    std::size_t claimed = std::min(next.load(), segments.size());
+    std::size_t unclaimed = segments.size() - claimed;
 
     std::vector<Lane*> busy;
-    for (auto& lane : state.lanes) {
+    for (auto& lane : lanes) {
         if (lane.segment != nullptr) {
             busy.push_back(&lane);
         } else if (unclaimed != 0) {
@@ -280,15 +293,15 @@ Result<bool> SourceScan::step() {
         }
     }
 
-    if (!state.failed.load() && !busy.empty()) {
+    if (!failed.load() && !busy.empty()) {
         {
             Workers workers;
             for (std::size_t index = 1; index < busy.size(); ++index) {
-                workers.spawn([&state, lane = busy[index]] {
-                    state.guardedRun(*lane);
+                workers.spawn([this, lane = busy[index]] {
+                    guardedRun(*lane);
                 });
             }
-            state.guardedRun(*busy.front());
+            guardedRun(*busy.front());
         }
         for (const Lane* lane : busy) {
             if (lane->thrown) {
@@ -297,16 +310,48 @@ Result<bool> SourceScan::step() {
         }
     }
 
-    for (const auto& segment : state.segments) {
+    for (const auto& segment : segments) {
         if (segment.error) {
             return tl::unexpected<Error>(*segment.error);
         }
     }
-    return state.hashed();
+    return hashed();
+}
+
+Result<bool> SourceScan::State::advance() {
+    if (!walk) {
+        return hash();
+    }
+    auto listed = list();
+    if (!listed) {
+        return tl::unexpected<Error>(listed.error());
+    }
+    return hashed();
+}
+
+Result<bool> SourceScan::step() {
+    State& state = *state_;
+    if (state.failure) {
+        return tl::unexpected<Error>(*state.failure);
+    }
+
+    auto advanced = state.advance();
+    if (!advanced) {
+        state.failure = advanced.error();
+    }
+    return advanced;
 }
 
 ScanProgress SourceScan::progress() const {
-    ScanProgress progress{.totalBytes = state_->totalBytes};
+    if (state_->walk) {
+        return {.totalBytes = state_->walk->bytes(), .entries = state_->walk->entries()};
+    }
+
+    ScanProgress progress{
+        .totalBytes = state_->totalBytes,
+        .entries = state_->sources.entries.size(),
+        .listed = true,
+    };
     for (const auto& lane : state_->lanes) {
         progress.hashedBytes += lane.hashed;
     }

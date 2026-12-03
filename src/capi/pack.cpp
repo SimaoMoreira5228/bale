@@ -126,6 +126,7 @@ bale_pack_progress bale_pack_get_progress(const bale_pack* pack) {
         progress.totalFiles,
         progress.totalEntries,
         progress.outputBytes,
+        progress.listed,
     };
 }
 

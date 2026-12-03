@@ -28,6 +28,8 @@ struct PackProgress {
     std::uint64_t totalFiles = 0;
     std::uint64_t totalEntries = 0;
     std::uint64_t outputBytes = 0;
+    // NOTE: the totals keep growing and skipped() stays empty until the inputs are listed.
+    bool listed = false;
 };
 
 class Pack {

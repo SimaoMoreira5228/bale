@@ -406,6 +406,10 @@ TEST_CASE("a source scan advances in bounded steps and matches a blocking open")
         options.workers = 1;
         auto scan = SourceScan::start(inputs, options);
         REQUIRE(scan);
+        CHECK_FALSE(scan->progress().listed);
+        REQUIRE(scan->step());
+        CHECK(scan->progress().listed);
+        CHECK(scan->progress().hashedBytes == 0);
 
         auto first = scan->step();
         REQUIRE(first);

@@ -61,12 +61,22 @@ typedef struct bale_limits {
 
 typedef enum bale_codec { BALE_CODEC_ZSTD = 0, BALE_CODEC_LZ4 = 1, BALE_CODEC_NONE = 2 } bale_codec;
 
+/*
+ * Content-defined chunks keep matching after bytes are inserted or removed, so a repeat send of
+ * edited files reuses more of what the receiver holds.
+ */
+typedef enum bale_chunking {
+    BALE_CHUNKING_FIXED = 0,
+    BALE_CHUNKING_CONTENT_DEFINED = 1
+} bale_chunking;
+
 /* Zero selects the default of each field. */
 typedef struct bale_transfer_options {
     bale_limits limits;
     uint32_t codec;
     int32_t level;
     uint32_t workers;
+    uint32_t chunking;
 } bale_transfer_options;
 
 typedef enum bale_overwrite {
@@ -116,7 +126,10 @@ typedef struct bale_chunk {
 
 uint32_t bale_abi_version(void);
 
-/* Sender: scan the inputs in steps, then serve chunks. Cancel by destroying the scan. */
+/*
+ * Sender: scan the inputs in steps, then serve chunks. Cancel by destroying the scan. Starting
+ * does not read the inputs; the steps list them and then hash them.
+ */
 
 typedef struct bale_scan bale_scan;
 typedef struct bale_source bale_source;
@@ -124,6 +137,8 @@ typedef struct bale_source bale_source;
 typedef struct bale_scan_progress {
     uint64_t hashed_bytes;
     uint64_t total_bytes;
+    uint64_t entries;
+    bool listed; /* until then entries and total_bytes keep growing */
 } bale_scan_progress;
 
 bale_status bale_scan_start(
@@ -328,7 +343,13 @@ typedef struct bale_pack_progress {
     uint64_t total_files;
     uint64_t total_entries;
     uint64_t output_bytes; /* for ZIP, known once the pack is done */
+    bool listed; /* until then the totals keep growing */
 } bale_pack_progress;
+
+/*
+ * Starting a pack does not read the inputs; the first steps list them. Cancel by destroying the
+ * pack.
+ */
 
 /* output_path must not exist; it is removed if the pack is destroyed before it is done. */
 bale_status bale_pack_zip(
@@ -352,10 +373,37 @@ bale_status bale_pack_cpio(
 );
 bale_status bale_pack_step(bale_pack* pack, bool* done, bale_error* error);
 bale_pack_progress bale_pack_get_progress(const bale_pack* pack);
-/* Skipped paths live as long as the pack. */
+/* Complete once the inputs are listed. Skipped paths live as long as the pack. */
 size_t bale_pack_skipped_count(const bale_pack* pack);
 bale_skipped bale_pack_skipped_at(const bale_pack* pack, size_t index);
 void bale_pack_destroy(bale_pack* pack);
+
+/*
+ * The entries of a manifest, for showing what is offered before a receiver is opened. Nothing is
+ * written. A sender passes the bytes of bale_source_manifest.
+ */
+
+typedef struct bale_manifest bale_manifest;
+
+/* SECURITY: paths are validated; entry.target is the sender's text and may point anywhere. */
+typedef struct bale_manifest_entry {
+    bale_entry entry;
+    uint64_t size;
+} bale_manifest_entry;
+
+/* data is only read during the call. */
+bale_status bale_manifest_open(
+    const uint8_t* data,
+    size_t size,
+    const bale_limits* limits,
+    bale_manifest** manifest,
+    bale_error* error
+);
+bale_totals bale_manifest_totals(const bale_manifest* manifest);
+size_t bale_manifest_entry_count(const bale_manifest* manifest);
+/* Entries are in path byte order; their strings live as long as the manifest. */
+bale_manifest_entry bale_manifest_entry_at(const bale_manifest* manifest, size_t index);
+void bale_manifest_destroy(bale_manifest* manifest);
 
 #ifdef __cplusplus
 }

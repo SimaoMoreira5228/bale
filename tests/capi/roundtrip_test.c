@@ -84,6 +84,8 @@ static bale_source* scan_tree(void) {
         OK(bale_scan_step(scan, &done, &failure));
     }
     bale_scan_progress progress = bale_scan_get_progress(scan);
+    CHECK(progress.listed);
+    CHECK(progress.entries == 4);
     CHECK(progress.hashed_bytes == progress.total_bytes);
     OK(bale_scan_finish(scan, &source, &failure));
     bale_scan_destroy(scan);
@@ -91,6 +93,26 @@ static bale_source* scan_tree(void) {
     CHECK(bale_source_totals(source).bytes == big_size + 6);
     CHECK(bale_source_skipped_count(source) == 0);
     return source;
+}
+
+static void manifest_listing(void) {
+    bale_source* source = scan_tree();
+    bale_bytes bytes = bale_source_manifest(source);
+    bale_manifest* manifest = NULL;
+    OK(bale_manifest_open(bytes.data, bytes.size, NULL, &manifest, &failure));
+    bale_source_destroy(source);
+
+    CHECK(bale_manifest_totals(manifest).bytes == big_size + 6);
+    CHECK(bale_manifest_entry_count(manifest) == 4);
+    bale_manifest_entry file = bale_manifest_entry_at(manifest, 1);
+    CHECK(strcmp(file.entry.path, "tree/big.bin") == 0);
+    CHECK(strcmp(file.entry.target, "") == 0);
+    CHECK(file.entry.kind == BALE_ENTRY_FILE);
+    CHECK(file.entry.has_mtime);
+    CHECK(file.size == big_size);
+    CHECK(bale_manifest_entry_at(manifest, 2).entry.kind == BALE_ENTRY_DIRECTORY);
+    CHECK(bale_manifest_entry_at(manifest, 4).entry.path == NULL);
+    bale_manifest_destroy(manifest);
 }
 
 static bale_receiver* open_receiver(const bale_source* source) {
@@ -168,6 +190,7 @@ static void deliver_chunk(bale_stream_receiver* receiver, const bale_stream_chun
 static void stream_round_trip(const uint8_t* big) {
     bale_transfer_options options = {0};
     options.codec = BALE_CODEC_LZ4;
+    options.chunking = BALE_CHUNKING_CONTENT_DEFINED;
     bale_stream_writer* writer = NULL;
     bale_stream_receiver* receiver = NULL;
     bale_bytes record;
@@ -262,10 +285,12 @@ static void rejections(void) {
     bool done = false;
 
     CHECK(bale_abi_version() == BALE_ABI_VERSION);
-    CHECK(bale_scan_start(&missing, 1, NULL, &scan, &failure) == BALE_ERROR_IO);
+    OK(bale_scan_start(&missing, 1, NULL, &scan, &failure));
+    CHECK(bale_scan_step(scan, &done, &failure) == BALE_ERROR_IO);
     CHECK(failure.system_code != 0);
     CHECK(failure.message != NULL);
-    CHECK(scan == NULL);
+    bale_scan_destroy(scan);
+    scan = NULL;
     CHECK(bale_scan_step(NULL, &done, NULL) == BALE_ERROR_INVALID_ARGUMENT);
 
     bale_status status =
@@ -276,7 +301,13 @@ static void rejections(void) {
     bale_input tree = {"tree", "tree"};
     bale_transfer_options tight = {0};
     tight.limits.max_total_bytes = 16;
-    CHECK(bale_scan_start(&tree, 1, &tight, &scan, &failure) == BALE_ERROR_LIMIT_EXCEEDED);
+    OK(bale_scan_start(&tree, 1, &tight, &scan, &failure));
+    CHECK(bale_scan_step(scan, &done, &failure) == BALE_ERROR_LIMIT_EXCEEDED);
+    bale_scan_destroy(scan);
+    scan = NULL;
+    tight.chunking = 99;
+    CHECK(bale_scan_start(&tree, 1, &tight, &scan, &failure) == BALE_ERROR_UNSUPPORTED);
+    tight.chunking = BALE_CHUNKING_FIXED;
     tight.codec = 99;
     CHECK(bale_scan_start(&tree, 1, &tight, &scan, &failure) != BALE_OK);
 
@@ -296,6 +327,7 @@ int main(void) {
     write_file("tree/sub/hello.txt", (const uint8_t*)"hello\n", 6);
 
     rejections();
+    manifest_listing();
     manifest_round_trip(big);
     stream_round_trip(big);
     packs();

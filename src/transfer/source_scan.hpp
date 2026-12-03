@@ -12,6 +12,9 @@ namespace bale::transfer {
 struct ScanProgress {
     std::uint64_t hashedBytes = 0;
     std::uint64_t totalBytes = 0;
+    std::uint64_t entries = 0;
+    // NOTE: entries and totalBytes keep growing until the inputs are listed.
+    bool listed = false;
 };
 
 class SourceScan {
