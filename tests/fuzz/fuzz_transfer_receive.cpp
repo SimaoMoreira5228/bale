@@ -139,6 +139,33 @@ void checkStore(std::span<const std::byte> input) {
     fs::remove_all(destination);
 }
 
+void checkSeed(std::span<const std::byte> input) {
+    static const bale::test::TempPath temp;
+    const fs::path seeds = temp.path() / "seeds";
+    fs::create_directories(seeds);
+    std::ofstream(seeds / "file", std::ios::binary)
+        .write(
+            reinterpret_cast<const char*>(input.data()),
+            static_cast<std::streamsize>(input.size())
+        );
+
+    auto receiver = transfer::Receiver::open(temp.path() / "state", makeManifest());
+    const std::array<fs::path, 1> sources{seeds};
+    if (!receiver || !receiver->resume() || !receiver->beginSeed(sources)) {
+        __builtin_trap();
+    }
+    while (true) {
+        auto finished = receiver->seedStep();
+        if (!finished) {
+            __builtin_trap();
+        }
+        if (*finished) {
+            break;
+        }
+    }
+    static_cast<void>(receiver->discard());
+}
+
 void checkWant(std::span<const std::byte> input, bool bound) {
     static const transfer::Manifest manifest = makeManifest();
     std::vector<std::byte> message;
@@ -173,7 +200,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
 
     auto input = bale::fuzz::bytesOf(data + 1, size - 1);
-    switch (data[0] % 4) {
+    switch (data[0] % 5) {
     case 0:
         checkWant(input, true);
         break;
@@ -182,6 +209,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         break;
     case 2:
         checkUnpack(input);
+        break;
+    case 4:
+        checkSeed(input);
         break;
     default:
         checkStore(input);

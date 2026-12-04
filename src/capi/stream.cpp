@@ -247,7 +247,7 @@ bale_stream_status bale_stream_receiver_get_status(const bale_stream_receiver* r
     const auto& written = receiver->receiver.progress();
     return {
         {totals.entries, totals.bytes},
-        {written.extracted, written.skipped, written.filtered, written.bytes},
+        writeProgressOf(written),
         receiver->receiver.awaitingChunk(),
         receiver->receiver.finished(),
     };

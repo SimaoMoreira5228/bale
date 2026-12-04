@@ -433,3 +433,177 @@ TEST_CASE("a source scan advances in bounded steps and matches a blocking open")
         CHECK(stepped->manifest().digest() == direct->manifest().digest());
     }
 }
+
+namespace {
+
+void seed(Receiver& receiver, const std::vector<fs::path>& sources) {
+    REQUIRE(receiver.beginSeed(sources));
+    while (true) {
+        auto finished = receiver.seedStep();
+        REQUIRE(finished);
+        if (*finished) {
+            return;
+        }
+    }
+}
+
+}
+
+TEST_CASE("a changed tree re-sent over its previous copy moves only new chunks") {
+    for (auto policy : {archive::ChunkPolicy::Fixed, archive::ChunkPolicy::Cdc}) {
+        bale::test::TempPath temp;
+        const fs::path tree = temp.path() / "tree";
+        const fs::path out = temp.path() / "out";
+        fs::create_directories(tree);
+        put(tree / "a", noise(3 << 20));
+        put(tree / "b", noise(100'000, 5));
+
+        SourceOptions options;
+        options.chunking.policy = policy;
+        options.chunking.chunkSize = 64 << 10;
+        options.chunking.cdc = {.min = 16 << 10, .target = 64 << 10, .max = 256 << 10};
+        const std::vector<SourceInput> inputs{{.path = tree, .name = "data"}};
+        auto transferred = [&]() {
+            auto source = ChunkSource::open(inputs, options);
+            REQUIRE(source);
+            auto receiver = Receiver::open(temp.path() / "state", copyOf(source->manifest()));
+            REQUIRE(receiver);
+            REQUIRE(receiver->resume());
+            seed(*receiver, {out});
+            const std::size_t count = wanted(*receiver).size();
+            send(*source, *receiver, count);
+
+            ExtractPolicy replace;
+            replace.overwrite = OverwritePolicy::Replace;
+            REQUIRE(commit(*receiver, out, replace));
+            CHECK(contentsOf(out / "data" / "a") == contentsOf(tree / "a"));
+            CHECK(contentsOf(out / "data" / "b") == contentsOf(tree / "b"));
+            return std::pair<std::size_t, std::size_t>(count, receiver->progress().chunks);
+        };
+
+        const auto first = transferred();
+        CHECK(first.first == first.second);
+
+        // The files swap places, so the commit overwrites the very files the chunks came from.
+        put(tree / "a", contentsOf(tree / "a") + noise(100, 9));
+        fs::rename(tree / "a", tree / "swap");
+        fs::rename(tree / "b", tree / "a");
+        fs::rename(tree / "swap", tree / "b");
+
+        const auto second = transferred();
+        CHECK(second.first <= 2);
+        CHECK(second.second > 2);
+    }
+}
+
+TEST_CASE("seeding reads neither through symlinks nor from missing sources") {
+    Fixture fixture;
+    auto source = fixture.source();
+    auto receiver = fixture.receiver(source);
+    const std::size_t all = wanted(receiver).size();
+
+    const fs::path seeds = fixture.temp.path() / "seeds";
+    fs::create_directories(seeds);
+    std::error_code unsupported;
+    fs::create_directory_symlink(fixture.tree, seeds / "directory", unsupported);
+    if (!unsupported) {
+        fs::create_symlink(fixture.tree / "big", seeds / "file");
+        seed(receiver, {seeds, seeds / "directory", seeds / "file", seeds / "absent"});
+        CHECK(wanted(receiver).size() == all);
+        CHECK(receiver.seedProgress().files == 0);
+        CHECK_FALSE(File::openRegularBeneath(seeds, fs::path("directory") / "big"));
+    }
+    CHECK_FALSE(File::openRegularBeneath(seeds, fs::path("..") / "tree" / "big"));
+
+    seed(receiver, {fixture.tree / "big"});
+    CHECK(receiver.seedProgress().reusedChunks == 6);
+    CHECK(wanted(receiver).size() == all - 6);
+}
+
+TEST_CASE("a commit can be retried without overwriting anything it did not write") {
+    Fixture fixture;
+    auto source = fixture.source();
+    auto receiver = fixture.receiver(source);
+    send(source, receiver, 100);
+
+    const fs::path blocker = fixture.destination / "data" / "sub" / "text";
+    fs::create_directories(blocker.parent_path());
+    auto other = fixture.text;
+    other.back() ^= 1;
+    put(blocker, other);
+    auto refused = commit(receiver, fixture.destination, {});
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().kind == ErrorKind::AlreadyExists);
+    CHECK(contentsOf(blocker) == other);
+
+    fs::remove(blocker);
+    REQUIRE(commit(receiver, fixture.destination, {}));
+    fixture.checkDestination();
+    CHECK(receiver.commitProgress().unchanged == 3);
+    CHECK(receiver.commitProgress().bytes == fixture.text.size());
+}
+
+TEST_CASE("pruning removes old partial states but never one in use") {
+    Fixture fixture;
+    auto source = fixture.source();
+    CHECK(listPartialStates(fixture.state)->empty());
+    {
+        auto receiver = fixture.receiver(source);
+        send(source, receiver, 1);
+        auto busy = prunePartialStates(fixture.state, std::chrono::seconds(0));
+        REQUIRE(busy);
+        CHECK(busy->states == 0);
+    }
+    put(fixture.state / "unrelated", "kept");
+    auto listed = listPartialStates(fixture.state);
+    REQUIRE(listed);
+    REQUIRE(listed->size() == 1);
+    const std::uint64_t size = listed->front().size;
+    CHECK(size > 4096);
+
+    CHECK(prunePartialStates(fixture.state, std::chrono::hours(1))->states == 0);
+    const fs::path file = fixture.state / listed->front().name;
+    fs::last_write_time(file, fs::last_write_time(file) - std::chrono::hours(2));
+    auto pruned = prunePartialStates(fixture.state, std::chrono::hours(1));
+    REQUIRE(pruned);
+    CHECK(pruned->states == 1);
+    CHECK(pruned->bytes == size);
+    CHECK_FALSE(fs::exists(file));
+    CHECK(fs::exists(fixture.state / "unrelated"));
+}
+
+TEST_CASE("a repeated commit keeps a matching symlink and refuses a different one") {
+    bale::test::TempPath temp;
+    ExtractPolicy policy;
+    policy.symlinks = SymlinkPolicy::AllowContained;
+    auto send = [&](std::string_view target) {
+        const std::vector<ManifestEntry> entries{
+            {.path = "link", .target = target, .kind = EntryKind::Symlink},
+        };
+        auto encoded = encodeManifest({}, entries, {});
+        REQUIRE(encoded);
+        auto manifest = Manifest::decode(std::move(*encoded));
+        REQUIRE(manifest);
+        auto receiver = Receiver::open(temp.path() / "state", std::move(*manifest));
+        REQUIRE(receiver);
+        REQUIRE(receiver->resume());
+        auto result = commit(*receiver, temp.path() / "out", policy);
+        return std::pair(result, receiver->commitProgress().unchanged);
+    };
+
+    // MinGW cannot read links back, and Windows may refuse to create them at all.
+    std::error_code unreadable;
+    const bool created = send("here").first.has_value();
+    static_cast<void>(fs::read_symlink(temp.path() / "out" / "link", unreadable));
+    if (!created || unreadable) {
+        return;
+    }
+    const auto again = send("./here");
+    CHECK(again.first);
+    CHECK(again.second == 1);
+
+    const auto other = send("there");
+    REQUIRE_FALSE(other.first);
+    CHECK(other.first.error().kind == ErrorKind::AlreadyExists);
+    CHECK(fs::read_symlink(temp.path() / "out" / "link") == "here");
+}

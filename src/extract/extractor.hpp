@@ -207,6 +207,9 @@ class Extractor {
 
     [[nodiscard]] Result<void> finish();
 
+    [[nodiscard]] Result<std::string_view>
+    normalizeLinkTarget(std::string_view target, std::uint32_t parentDepth);
+
     [[nodiscard]] const Budget& budget() const {
         return budget_;
     }
@@ -246,8 +249,6 @@ class Extractor {
 
     [[nodiscard]] static Result<EntryPath> splitPath(std::string_view path);
     [[nodiscard]] Result<EntryPath> beginEntry(const ArchivePath& path);
-    [[nodiscard]] Result<std::string_view>
-    normalizeLinkTarget(std::string_view target, std::uint32_t parentDepth);
     [[nodiscard]] std::uint32_t fileMode(const EntryMetadata& metadata) const;
     [[nodiscard]] std::uint32_t directoryMode(const EntryMetadata& metadata) const;
     void nextTempName(TempName& name);

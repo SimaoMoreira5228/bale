@@ -1,5 +1,6 @@
 add_library(bale_io STATIC
     file.cpp
+    file_beneath.cpp
     file_exclusive.cpp
     file_input.cpp
 )

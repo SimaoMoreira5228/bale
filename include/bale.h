@@ -194,6 +194,7 @@ typedef struct bale_write_progress {
     uint64_t extracted;
     uint64_t skipped;
     uint64_t filtered;
+    uint64_t unchanged; /* existing identical files and links left as they were */
     uint64_t bytes;
 } bale_write_progress;
 
@@ -201,6 +202,14 @@ typedef enum bale_chunk_outcome {
     BALE_CHUNK_STORED = 0,
     BALE_CHUNK_ALREADY_HELD = 1
 } bale_chunk_outcome;
+
+typedef struct bale_seed_progress {
+    uint64_t files;
+    uint64_t bytes;
+    uint64_t reused_chunks;
+    uint64_t reused_bytes;
+    uint64_t skipped;
+} bale_seed_progress;
 
 /* manifest is copied. */
 bale_status bale_receiver_open(
@@ -211,9 +220,23 @@ bale_status bale_receiver_open(
     bale_receiver** receiver,
     bale_error* error
 );
-/* Must report done before want, accept or commit. */
+/* Must report done before seed, want, accept or commit. */
 bale_status bale_receiver_resume(bale_receiver* receiver, bool* done, bale_error* error);
 bale_receive_progress bale_receiver_get_progress(const bale_receiver* receiver);
+/*
+ * Optional, before want: copies into the state every chunk of the manifest found in these local
+ * files and directories, typically an earlier destination. Symlinks are not followed and
+ * unreadable paths are skipped. Cancel by no longer stepping; chunks already found are kept.
+ * want shows what was found, so pass only content the sender is allowed to probe for.
+ */
+bale_status bale_receiver_seed_start(
+    bale_receiver* receiver,
+    const char* const* paths,
+    size_t path_count,
+    bale_error* error
+);
+bale_status bale_receiver_seed_step(bale_receiver* receiver, bool* done, bale_error* error);
+bale_seed_progress bale_receiver_get_seed_progress(const bale_receiver* receiver);
 bale_status bale_receiver_want(bale_receiver* receiver, bale_bytes* want, bale_error* error);
 bale_status bale_receiver_accept(
     bale_receiver* receiver,
@@ -228,12 +251,47 @@ bale_status bale_receiver_commit_start(
     const bale_extract_policy* policy,
     bale_error* error
 );
-/* A successful commit removes the stored state. A failed one ends the commit. */
+/*
+ * A successful commit removes the stored state. A failed one ends the commit and may be started
+ * again: under BALE_OVERWRITE_NEVER, targets that already hold the expected content are kept.
+ */
 bale_status bale_receiver_commit_step(bale_receiver* receiver, bool* done, bale_error* error);
 bale_write_progress bale_receiver_get_commit_progress(const bale_receiver* receiver);
 bale_status bale_receiver_discard(bale_receiver* receiver, bale_error* error);
 /* Keeps the stored state for a later resume. */
 void bale_receiver_destroy(bale_receiver* receiver);
+
+/* Partial state left in a state directory by receivers that did not commit. */
+
+typedef struct bale_state_list bale_state_list;
+
+typedef struct bale_state {
+    const char* name; /* file name within the state directory, lives as long as the list */
+    uint64_t size;
+    int64_t last_used_unix_seconds;
+} bale_state;
+
+typedef struct bale_pruned_states {
+    uint64_t states;
+    uint64_t bytes;
+} bale_pruned_states;
+
+/* A missing directory gives an empty list. */
+bale_status
+bale_state_list_open(const char* state_directory, bale_state_list** list, bale_error* error);
+size_t bale_state_list_count(const bale_state_list* list);
+bale_state bale_state_list_at(const bale_state_list* list, size_t index);
+void bale_state_list_destroy(bale_state_list* list);
+/*
+ * Removes every state unused for at least minimum_age_seconds that no receiver has open; zero
+ * removes all of those. pruned may be NULL.
+ */
+bale_status bale_state_prune(
+    const char* state_directory,
+    uint64_t minimum_age_seconds,
+    bale_pruned_states* pruned,
+    bale_error* error
+);
 
 /* Streamed transfer, for sources whose manifest is not known up front. */
 

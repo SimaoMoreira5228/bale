@@ -2,9 +2,11 @@
 
 #include "base/endian.hpp"
 #include "checksum/crc.hpp"
+#include "fswalk/tree_walker.hpp"
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -26,6 +28,8 @@ constexpr std::size_t bodyCrcAt = digestAt + blake3DigestSize;
 constexpr std::size_t headerCrcAt = bodyCrcAt + 4;
 constexpr std::size_t recordHeaderSize = headerCrcAt + 4;
 
+constexpr std::string_view stateSuffix = ".bale-partial";
+
 constexpr std::uint64_t resumeStep = std::uint64_t{16} << 20;
 
 using RecordHeader = std::array<std::byte, recordHeaderSize>;
@@ -39,7 +43,37 @@ std::string fileName(const Blake3Digest& digest) {
         name.push_back(digits[value >> 4]);
         name.push_back(digits[value & 0xF]);
     }
-    return name + ".bale-partial";
+    return name.append(stateSuffix);
+}
+
+bool isStateName(std::string_view name) {
+    if (name.size() != 2 * blake3DigestSize + stateSuffix.size() || !name.ends_with(stateSuffix)) {
+        return false;
+    }
+    name.remove_suffix(stateSuffix.size());
+    return name.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+std::int64_t nowSeconds() {
+    auto since = std::chrono::system_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::seconds>(since).count();
+}
+
+std::optional<PartialState> stateAt(const std::filesystem::path& path) {
+    std::u8string wide = path.filename().u8string();
+    std::string name(wide.begin(), wide.end());
+    if (!isStateName(name)) {
+        return std::nullopt;
+    }
+    auto status = statPath(path);
+    if (!status || status->kind != WalkKind::Regular || !status->mtimeNanoseconds) {
+        return std::nullopt;
+    }
+    return PartialState{
+        .name = std::move(name),
+        .size = status->size,
+        .lastUsedSeconds = *status->mtimeNanoseconds / 1'000'000'000,
+    };
 }
 
 FileHeader fileHeaderOf(const Blake3Digest& digest) {
@@ -50,6 +84,61 @@ FileHeader fileHeaderOf(const Blake3Digest& digest) {
     return header;
 }
 
+}
+
+Result<std::vector<PartialState>> listPartialStates(const std::filesystem::path& directory) {
+    std::vector<PartialState> states;
+    std::error_code error;
+    std::filesystem::directory_iterator entry(directory, error);
+    if (error == std::errc::no_such_file_or_directory) {
+        return states;
+    }
+    for (; !error && entry != std::filesystem::directory_iterator(); entry.increment(error)) {
+        auto state = stateAt(entry->path());
+        if (state) {
+            states.push_back(std::move(*state));
+        }
+    }
+    if (error) {
+        return tl::unexpected<Error>(Error{
+            .kind = ErrorKind::Io,
+            .what = "cannot read the state directory",
+            .systemCode = error.value(),
+        });
+    }
+    std::ranges::sort(states, {}, &PartialState::name);
+    return states;
+}
+
+Result<PrunedStates>
+prunePartialStates(const std::filesystem::path& directory, std::chrono::seconds minimumAge) {
+    auto states = listPartialStates(directory);
+    if (!states) {
+        return tl::unexpected<Error>(states.error());
+    }
+
+    PrunedStates pruned;
+    for (const auto& listed : *states) {
+        auto path = directory / listed.name;
+        auto file = File::openExistingExclusive(path);
+        if (!file) {
+            continue;
+        }
+
+        auto state = stateAt(path);
+        std::uint64_t size = state ? state->size : listed.size;
+        std::int64_t lastUsed = state ? state->lastUsedSeconds : listed.lastUsedSeconds;
+        if (nowSeconds() - lastUsed < minimumAge.count()) {
+            continue;
+        }
+        auto removed = file->removeExclusive(path);
+        if (!removed) {
+            return tl::unexpected<Error>(removed.error());
+        }
+        ++pruned.states;
+        pruned.bytes += size;
+    }
+    return pruned;
 }
 
 ChunkStore::ChunkStore(std::filesystem::path path, File file, ChunkCatalog catalog) :
@@ -73,6 +162,10 @@ ChunkStore::open(const std::filesystem::path& directory, const Manifest& manifes
     auto file = File::openExclusive(path);
     if (!file) {
         return tl::unexpected<Error>(file.error());
+    }
+    auto touched = file->touch();
+    if (!touched) {
+        return tl::unexpected<Error>(touched.error());
     }
     auto size = file->size();
     if (!size) {

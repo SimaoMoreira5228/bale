@@ -8,6 +8,7 @@ add_library(bale_transfer STATIC
     manifest.cpp
     pack.cpp
     receiver.cpp
+    seed_scan.cpp
     source_scan.cpp
     source_walk.cpp
     stream.cpp

@@ -28,13 +28,13 @@ tl::unexpected<Error> lockFailure(std::string_view what) {
 
 #ifdef _WIN32
 
-Result<File> File::openExclusive(const std::filesystem::path& path) {
+Result<File> File::lockExclusive(const std::filesystem::path& path, bool create) {
     HANDLE handle = CreateFileW(
         path.c_str(),
         GENERIC_READ | GENERIC_WRITE | DELETE,
         0,
         nullptr,
-        OPEN_ALWAYS,
+        create ? OPEN_ALWAYS : OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr
     );
@@ -61,6 +61,15 @@ Result<File> File::openExclusive(const std::filesystem::path& path) {
     return file;
 }
 
+Result<void> File::touch() {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    if (!SetFileTime(handle_, nullptr, nullptr, &now)) {
+        return lockFailure("cannot set modification time");
+    }
+    return {};
+}
+
 Result<void> File::removeExclusive(const std::filesystem::path&) {
     FILE_DISPOSITION_INFO info{};
     info.DeleteFile = TRUE;
@@ -73,8 +82,8 @@ Result<void> File::removeExclusive(const std::filesystem::path&) {
 
 #else
 
-Result<File> File::openExclusive(const std::filesystem::path& path) {
-    constexpr int flags = O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+Result<File> File::lockExclusive(const std::filesystem::path& path, bool create) {
+    const int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (create ? O_CREAT : 0);
     while (true) {
         int fd = -1;
         do {
@@ -113,6 +122,13 @@ Result<File> File::openExclusive(const std::filesystem::path& path) {
     }
 }
 
+Result<void> File::touch() {
+    if (::futimens(handle_, nullptr) != 0) {
+        return lockFailure("cannot set modification time");
+    }
+    return {};
+}
+
 Result<void> File::removeExclusive(const std::filesystem::path& path) {
     if (::unlink(path.c_str()) != 0) {
         return lockFailure("cannot delete file");
@@ -122,5 +138,13 @@ Result<void> File::removeExclusive(const std::filesystem::path& path) {
 }
 
 #endif
+
+Result<File> File::openExclusive(const std::filesystem::path& path) {
+    return lockExclusive(path, true);
+}
+
+Result<File> File::openExistingExclusive(const std::filesystem::path& path) {
+    return lockExclusive(path, false);
+}
 
 }

@@ -3,6 +3,8 @@
 #include "base/error.hpp"
 #include "extract/entry_filter.hpp"
 #include "extract/extractor.hpp"
+#include "io/file.hpp"
+#include "security/archive_path.hpp"
 #include "transfer/manifest.hpp"
 
 #include <cstddef>
@@ -19,6 +21,7 @@ struct WriteProgress {
     std::uint64_t extracted = 0;
     std::uint64_t skipped = 0;
     std::uint64_t filtered = 0;
+    std::uint64_t unchanged = 0;
     std::uint64_t bytes = 0;
 };
 
@@ -34,6 +37,14 @@ class EntryWriter {
     ~EntryWriter() = default;
 
     [[nodiscard]] Result<void> begin(const ManifestEntry& entry);
+
+    [[nodiscard]] Result<std::optional<File>> openExisting(const ManifestEntry& entry);
+
+    [[nodiscard]] Result<bool> keepExistingLink(const ManifestEntry& entry);
+
+    void countUnchanged() {
+        ++progress_.unchanged;
+    }
 
     [[nodiscard]] bool needsData() const {
         return file_ && !file_->skipping();
@@ -60,8 +71,13 @@ class EntryWriter {
     }
 
   private:
-    EntryWriter(Extractor extractor, const ExtractPolicy& policy);
+    EntryWriter(
+        Extractor extractor,
+        std::filesystem::path destination,
+        const ExtractPolicy& policy
+    );
 
+    [[nodiscard]] Result<ArchivePath> normalize(const ManifestEntry& entry);
     void count(const EntryResult& result);
 
     // NOTE: a pending file points into its extractor, which must not move and must outlive it.
@@ -69,6 +85,9 @@ class EntryWriter {
     std::optional<PendingFile> file_;
     EntryFilter filter_;
     Limits limits_;
+    std::filesystem::path destination_;
+    OverwritePolicy overwrite_;
+    SymlinkPolicy symlinks_;
     std::string path_;
     WriteProgress progress_;
 };

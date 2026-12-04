@@ -172,6 +172,34 @@ static void manifest_round_trip(const uint8_t* big) {
     expect_file("out/tree/sub/hello.txt", (const uint8_t*)"hello\n", 6);
 }
 
+static void reuse_previous_copy(void) {
+    bale_source* source = scan_tree();
+    bale_receiver* receiver = open_receiver(source);
+    const char* previous = "out";
+    bool done = false;
+
+    OK(bale_receiver_seed_start(receiver, &previous, 1, &failure));
+    while (!done) {
+        OK(bale_receiver_seed_step(receiver, &done, &failure));
+    }
+    CHECK(bale_receiver_get_seed_progress(receiver).reused_bytes == big_size + 6);
+    CHECK(bale_receiver_get_progress(receiver).missing_chunks == 0);
+
+    bale_pruned_states pruned = {0};
+    OK(bale_state_prune("state", 0, &pruned, &failure));
+    CHECK(pruned.states == 0);
+    bale_receiver_destroy(receiver);
+    bale_source_destroy(source);
+
+    bale_state_list* states = NULL;
+    OK(bale_state_list_open("state", &states, &failure));
+    CHECK(bale_state_list_count(states) == 1);
+    CHECK(bale_state_list_at(states, 0).size > big_size);
+    bale_state_list_destroy(states);
+    OK(bale_state_prune("state", 0, &pruned, &failure));
+    CHECK(pruned.states == 1);
+}
+
 static void deliver(bale_stream_receiver* receiver, bale_bytes record) {
     OK(bale_stream_receiver_accept(receiver, record.data, record.size, &failure));
 }
@@ -386,6 +414,7 @@ int main(void) {
     rejections();
     manifest_listing();
     manifest_round_trip(big);
+    reuse_previous_copy();
     stream_round_trip(big);
     packs();
     peer_receives(big);

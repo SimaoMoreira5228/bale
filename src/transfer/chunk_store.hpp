@@ -5,13 +5,32 @@
 #include "transfer/chunk_message.hpp"
 #include "transfer/want.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace bale::transfer {
+
+struct PartialState {
+    std::string name;
+    std::uint64_t size = 0;
+    std::int64_t lastUsedSeconds = 0;
+};
+
+struct PrunedStates {
+    std::uint64_t states = 0;
+    std::uint64_t bytes = 0;
+};
+
+[[nodiscard]] Result<std::vector<PartialState>>
+listPartialStates(const std::filesystem::path& directory);
+
+[[nodiscard]] Result<PrunedStates>
+prunePartialStates(const std::filesystem::path& directory, std::chrono::seconds minimumAge);
 
 class ChunkStore {
   public:

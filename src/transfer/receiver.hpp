@@ -6,6 +6,7 @@
 #include "transfer/chunk_store.hpp"
 #include "transfer/entry_writer.hpp"
 #include "transfer/manifest.hpp"
+#include "transfer/seed_scan.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -49,6 +50,15 @@ class Receiver {
 
     [[nodiscard]] ReceiveProgress progress() const;
 
+    // NOTE: want reveals which chunks the sources hold; seed only what the sender may probe for.
+    [[nodiscard]] Result<void> beginSeed(std::span<const std::filesystem::path> sources);
+
+    [[nodiscard]] Result<bool> seedStep();
+
+    [[nodiscard]] const SeedProgress& seedProgress() const {
+        return seeded_;
+    }
+
     [[nodiscard]] Result<std::vector<std::byte>> want() const;
 
     [[nodiscard]] Result<ChunkOutcome> accept(std::span<const std::byte> payload);
@@ -71,12 +81,15 @@ class Receiver {
 
     [[nodiscard]] Result<void> checkUsable() const;
     [[nodiscard]] Result<bool> advanceCommit();
+    [[nodiscard]] Result<bool> compareExisting(const ManifestEntry& entry);
     [[nodiscard]] Result<void> writeChunk(const ChunkKey& key);
 
     Manifest manifest_;
     ChunkStore store_;
     ChunkUnpacker unpacker_;
+    std::unique_ptr<SeedScan> seed_;
     std::unique_ptr<Commit> commit_;
+    SeedProgress seeded_;
     std::uint64_t chunkBytes_ = 0;
     WriteProgress written_;
     bool closed_ = false;

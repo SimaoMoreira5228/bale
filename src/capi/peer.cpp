@@ -36,10 +36,6 @@ struct bale_destination {
 
 namespace {
 
-bale_write_progress progressOf(const transfer::WriteProgress& progress) {
-    return {progress.extracted, progress.skipped, progress.filtered, progress.bytes};
-}
-
 template <typename Handle, typename Open>
 bale_status openIn(
     const char* directory,
@@ -136,7 +132,7 @@ bale_status bale_zip_extract_step(bale_zip* zip, bool* done, bale_error* error) 
 }
 
 bale_write_progress bale_zip_get_progress(const bale_zip* zip) {
-    return zip == nullptr ? bale_write_progress{} : progressOf(zip->receive.progress());
+    return zip == nullptr ? bale_write_progress{} : writeProgressOf(zip->receive.progress());
 }
 
 void bale_zip_destroy(bale_zip* zip) {
@@ -171,7 +167,7 @@ bale_status bale_upload_finish(bale_upload* upload, bale_error* error) {
 }
 
 bale_write_progress bale_upload_get_progress(const bale_upload* upload) {
-    return upload == nullptr ? bale_write_progress{} : progressOf(upload->receive.progress());
+    return upload == nullptr ? bale_write_progress{} : writeProgressOf(upload->receive.progress());
 }
 
 void bale_upload_destroy(bale_upload* upload) {
@@ -254,7 +250,7 @@ bale_status bale_destination_finish(bale_destination* destination, bale_error* e
 
 bale_write_progress bale_destination_get_progress(const bale_destination* destination) {
     return destination == nullptr ? bale_write_progress{}
-                                  : progressOf(destination->writer.progress());
+                                  : writeProgressOf(destination->writer.progress());
 }
 
 void bale_destination_destroy(bale_destination* destination) {

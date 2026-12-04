@@ -5,6 +5,7 @@
 #include "extract/extractor.hpp"
 #include "security/budget.hpp"
 #include "transfer/chunk_source.hpp"
+#include "transfer/entry_writer.hpp"
 #include "transfer/manifest.hpp"
 
 #include <cstddef>
@@ -66,6 +67,16 @@ bale_status guardHandle(Handle* handle, bale_error* out, Body&& body) noexcept {
 
 [[nodiscard]] inline std::span<const std::byte> spanOf(const std::uint8_t* data, std::size_t size) {
     return {reinterpret_cast<const std::byte*>(data), size};
+}
+
+[[nodiscard]] inline bale_write_progress writeProgressOf(const transfer::WriteProgress& progress) {
+    return {
+        progress.extracted,
+        progress.skipped,
+        progress.filtered,
+        progress.unchanged,
+        progress.bytes,
+    };
 }
 
 [[nodiscard]] Result<std::filesystem::path> pathFrom(const char* text);

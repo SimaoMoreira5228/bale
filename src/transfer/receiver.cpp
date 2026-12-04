@@ -9,6 +9,9 @@ struct Receiver::Commit {
     }
 
     EntryWriter writer;
+    std::optional<File> existing;
+    std::vector<std::byte> buffer;
+    std::uint64_t offset = 0;
     std::size_t entry = 0;
     std::uint32_t chunk = 0;
     bool open = false;
@@ -114,6 +117,7 @@ Receiver::beginCommit(const std::filesystem::path& destination, const ExtractPol
         return fail(ErrorKind::Truncated, "chunks are still missing");
     }
 
+    seed_.reset();
     commit_.reset();
     written_ = {};
     auto writer = EntryWriter::open(destination, policy);
@@ -153,7 +157,30 @@ Result<bool> Receiver::advanceCommit() {
     }
 
     const ManifestEntry& entry = entries[commit.entry];
+    if (commit.existing) {
+        return compareExisting(entry);
+    }
     if (!commit.open) {
+        auto kept = commit.writer.keepExistingLink(entry);
+        if (!kept) {
+            return tl::unexpected<Error>(kept.error());
+        }
+        if (*kept) {
+            ++commit.entry;
+            return false;
+        }
+
+        auto existing = commit.writer.openExisting(entry);
+        if (!existing) {
+            return tl::unexpected<Error>(existing.error());
+        }
+        if (*existing) {
+            commit.existing = std::move(*existing);
+            commit.offset = 0;
+            commit.chunk = 0;
+            return compareExisting(entry);
+        }
+
         auto begun = commit.writer.begin(entry);
         if (!begun) {
             return tl::unexpected<Error>(begun.error());
@@ -182,6 +209,57 @@ Result<bool> Receiver::advanceCommit() {
     return false;
 }
 
+Result<bool> Receiver::compareExisting(const ManifestEntry& entry) {
+    Commit& commit = *commit_;
+    if (commit.chunk < entry.chunkCount) {
+        const ChunkKey& key = manifest_.chunksOf(entry)[commit.chunk];
+        commit.buffer.resize(static_cast<std::size_t>(key.length));
+        auto read = commit.existing->readExactAt(commit.offset, commit.buffer);
+        if (!read) {
+            return tl::unexpected<Error>(read.error());
+        }
+        if (archive::chunkKeyOf(commit.buffer) != key) {
+            return fail(ErrorKind::AlreadyExists, "target already exists with other content");
+        }
+        commit.offset += key.length;
+        ++commit.chunk;
+        if (commit.chunk < entry.chunkCount) {
+            return false;
+        }
+    }
+
+    commit.existing.reset();
+    commit.writer.countUnchanged();
+    ++commit.entry;
+    return false;
+}
+
+Result<void> Receiver::beginSeed(std::span<const std::filesystem::path> sources) {
+    auto usable = checkUsable();
+    if (!usable) {
+        return usable;
+    }
+    if (commit_) {
+        return fail(ErrorKind::Unsupported, "a commit is in progress");
+    }
+    seeded_ = {};
+    seed_ = std::make_unique<SeedScan>(sources, manifest_.chunking());
+    return {};
+}
+
+Result<bool> Receiver::seedStep() {
+    if (!seed_) {
+        return fail(ErrorKind::Unsupported, "no seeding is in progress");
+    }
+
+    auto finished = seed_->step(store_);
+    seeded_ = seed_->progress();
+    if (!finished || *finished) {
+        seed_.reset();
+    }
+    return finished;
+}
+
 Result<void> Receiver::writeChunk(const ChunkKey& key) {
     auto index = store_.catalog().find(key);
     if (!index) {
@@ -205,6 +283,7 @@ Result<void> Receiver::discard() {
     if (closed_) {
         return {};
     }
+    seed_.reset();
     commit_.reset();
     auto removed = store_.remove();
     if (removed) {
