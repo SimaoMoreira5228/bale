@@ -11,6 +11,7 @@ set(bale_fuzz_targets
     fuzz_crypto_slots
     fuzz_detect
     fuzz_encrypted_record
+    fuzz_entry_writer
     fuzz_gzip
     fuzz_iso
     fuzz_keyslot
@@ -30,6 +31,7 @@ set(bale_fuzz_targets
     fuzz_wim
     fuzz_xz
     fuzz_zip
+    fuzz_zip_receive
     fuzz_zstd
 )
 
