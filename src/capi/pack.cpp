@@ -32,7 +32,7 @@ bale_status adopt(
 
 }
 
-bale_status bale_pack_zip(
+bale_status bale_pack_zip_start(
     const bale_input* inputs,
     size_t input_count,
     const char* output_path,
@@ -58,7 +58,7 @@ bale_status bale_pack_zip(
     });
 }
 
-bale_status bale_pack_cpio(
+bale_status bale_pack_cpio_start(
     const bale_input* inputs,
     size_t input_count,
     uint32_t compression,

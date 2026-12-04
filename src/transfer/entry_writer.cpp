@@ -23,7 +23,8 @@ EntryWriter::EntryWriter(
 ) :
     extractor_(std::make_unique<Extractor>(std::move(extractor))),
     filter_(policy.includes, policy.excludes), limits_(policy.limits),
-    destination_(std::move(destination)), overwrite_(policy.overwrite), symlinks_(policy.symlinks) {
+    destination_(std::move(destination)), overwrite_(policy.overwrite), symlinks_(policy.symlinks),
+    windowsNames_(policy.windowsNames) {
 }
 
 Result<EntryWriter>
@@ -31,7 +32,9 @@ EntryWriter::open(const std::filesystem::path& destination, const ExtractPolicy&
     std::error_code ignored;
     std::filesystem::create_directories(destination, ignored);
 
-    auto extractor = Extractor::open(destination, policy);
+    ExtractPolicy receiving = policy;
+    receiving.keepIdentical = true;
+    auto extractor = Extractor::open(destination, receiving);
     if (!extractor) {
         return tl::unexpected<Error>(extractor.error());
     }
@@ -43,6 +46,8 @@ void EntryWriter::count(const EntryResult& result) {
         ++progress_.extracted;
     } else if (result.outcome == EntryOutcome::Skipped) {
         ++progress_.skipped;
+    } else if (result.outcome == EntryOutcome::Unchanged) {
+        ++progress_.unchanged;
     } else {
         ++progress_.filtered;
     }
@@ -50,65 +55,28 @@ void EntryWriter::count(const EntryResult& result) {
 
 Result<ArchivePath> EntryWriter::normalize(const ManifestEntry& entry) {
     auto raw = std::as_bytes(std::span(entry.path));
-    return normalizeArchivePath(raw, PathPolicy{}, limits_, path_);
+    return normalizeArchivePath(raw, PathPolicy{.windowsSafe = windowsNames_}, limits_, path_);
 }
 
-Result<std::optional<File>> EntryWriter::openExisting(const ManifestEntry& entry) {
-    if (overwrite_ != OverwritePolicy::Never || entry.kind != EntryKind::Regular) {
-        return std::nullopt;
-    }
-    auto path = normalize(entry);
-    if (!path) {
-        return tl::unexpected<Error>(path.error());
-    }
-    if (!filter_.selected(path->path)) {
-        return std::nullopt;
-    }
-
-    auto file = File::openRegularBeneath(destination_, joined({}, path->path));
-    if (!file) {
-        return std::nullopt;
-    }
-    auto size = file->size();
-    if (!size) {
-        return tl::unexpected<Error>(size.error());
-    }
-    if (*size != entry.size) {
-        return std::nullopt;
-    }
-    return std::move(*file);
-}
-
-Result<bool> EntryWriter::keepExistingLink(const ManifestEntry& entry) {
-    if (overwrite_ != OverwritePolicy::Never || symlinks_ != SymlinkPolicy::AllowContained ||
-        entry.kind != EntryKind::Symlink) {
-        return false;
-    }
-    auto path = normalize(entry);
-    if (!path) {
-        return tl::unexpected<Error>(path.error());
-    }
-    if (!filter_.selected(path->path)) {
+Result<bool> EntryWriter::matchesExistingLink(const ArchivePath& path, const ManifestEntry& entry) {
+    if (overwrite_ != OverwritePolicy::Never || symlinks_ != SymlinkPolicy::AllowContained) {
         return false;
     }
 
-    auto existing = statPath(joined(destination_, path->path), limits_);
+    auto existing = statPath(joined(destination_, path.path), limits_);
     if (!existing || existing->kind != WalkKind::Symlink) {
         return false;
     }
-    auto depth = static_cast<std::uint32_t>(std::ranges::count(path->path, '/'));
+
+    auto depth = static_cast<std::uint32_t>(std::ranges::count(path.path, '/'));
     auto target = extractor_->normalizeLinkTarget(entry.target, depth);
     if (!target) {
         return tl::unexpected<Error>(target.error());
     }
-    if (existing->target != *target) {
-        return false;
-    }
-    countUnchanged();
-    return true;
+    return existing->target == *target;
 }
 
-Result<void> EntryWriter::begin(const ManifestEntry& entry) {
+Result<void> EntryWriter::begin(const ManifestEntry& entry, std::optional<std::uint64_t> size) {
     auto path = normalize(entry);
     if (!path) {
         return tl::unexpected<Error>(path.error());
@@ -120,12 +88,23 @@ Result<void> EntryWriter::begin(const ManifestEntry& entry) {
 
     EntryMetadata metadata{.mode = entry.mode, .mtimeNanoseconds = entry.mtimeNanoseconds};
     if (entry.kind == EntryKind::Regular) {
-        auto file = extractor_->beginFile(*path, metadata);
+        auto file = extractor_->beginFile(*path, metadata, size);
         if (!file) {
             return tl::unexpected<Error>(file.error());
         }
         file_.emplace(std::move(*file));
         return {};
+    }
+
+    if (entry.kind == EntryKind::Symlink) {
+        auto kept = matchesExistingLink(*path, entry);
+        if (!kept) {
+            return tl::unexpected<Error>(kept.error());
+        }
+        if (*kept) {
+            ++progress_.unchanged;
+            return {};
+        }
     }
 
     auto created = entry.kind == EntryKind::Directory
@@ -143,7 +122,7 @@ Result<void> EntryWriter::write(std::span<const std::byte> data) {
         return {};
     }
     auto written = file_->write(data);
-    if (written && !file_->skipping()) {
+    if (written && !file_->skipping() && !file_->comparing()) {
         progress_.bytes += data.size();
     }
     return written;

@@ -160,7 +160,8 @@ Result<void> syncHandle(const OsHandle& handle) {
     return {};
 }
 
-Result<OsHandle> openDirectoryAt(HANDLE parent, std::wstring_view name, bool create) {
+Result<OsHandle>
+openDirectoryAt(HANDLE parent, std::wstring_view name, bool create, bool& created) {
     auto opened = openRelative(
         parent,
         name,
@@ -186,6 +187,25 @@ Result<OsHandle> openDirectoryAt(HANDLE parent, std::wstring_view name, bool cre
     }
     if ((*attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
         return fail(ErrorKind::UnsafePath, "reparse point in extraction path");
+    }
+    created = opened.created;
+    return std::move(opened.handle);
+}
+
+Result<OsHandle>
+openComparable(HANDLE parent, std::wstring_view name, std::optional<std::uint64_t> size) {
+    auto opened =
+        openRelative(parent, name, GENERIC_READ, shareAll, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
+    if (!isSuccess(opened.status)) {
+        return fail(ErrorKind::AlreadyExists, "target already exists");
+    }
+
+    auto attributes = attributesOf(opened.handle);
+    LARGE_INTEGER length{};
+    if (!attributes || (*attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        !GetFileSizeEx(opened.handle.get(), &length) ||
+        (size && static_cast<std::uint64_t>(length.QuadPart) != *size)) {
+        return fail(ErrorKind::AlreadyExists, "target already exists");
     }
     return std::move(opened.handle);
 }
@@ -249,9 +269,17 @@ Result<OsHandle> Extractor::openParent(std::string_view path, bool create) {
             return tl::unexpected<Error>(name.error());
         }
 
-        auto next = openDirectoryAt(current.get(), *name, create);
+        bool created = false;
+        auto next = openDirectoryAt(current.get(), *name, create, created);
         if (!next) {
             return tl::unexpected<Error>(next.error());
+        }
+        if (created) {
+            auto id = fileIdOf(*next);
+            if (!id) {
+                return tl::unexpected<Error>(id.error());
+            }
+            createdDirectories_.insert(*id);
         }
 
         current = std::move(*next);
@@ -299,6 +327,15 @@ Result<void> Extractor::writeData(const OsHandle& file, std::span<const std::byt
         data = data.subspan(count);
     }
     return {};
+}
+
+Result<std::size_t> Extractor::readData(const OsHandle& file, std::span<std::byte> out) {
+    auto request = static_cast<DWORD>(std::min<std::size_t>(out.size(), MAXDWORD));
+    DWORD count = 0;
+    if (!ReadFile(file.get(), out.data(), request, &count, nullptr)) {
+        return systemFailure(ErrorKind::Io, "cannot read existing file");
+    }
+    return count;
 }
 
 void Extractor::removeTemporary(const OsHandle&, const OsHandle& file, const char*) {
@@ -418,22 +455,33 @@ Extractor::createDirectory(const ArchivePath& path, const EntryMetadata& metadat
         return fail(ErrorKind::UnsafePath, "reparse point at extraction target");
     }
 
+    auto id = fileIdOf(opened.handle);
+    if (!id) {
+        return tl::unexpected<Error>(id.error());
+    }
+    if (opened.created) {
+        createdDirectories_.insert(*id);
+    }
+    if (!createdDirectories_.contains(*id)) {
+        return EntryResult{};
+    }
+
     if (policy_.restoreMtime && metadata.mtimeNanoseconds) {
         auto checked = toFileTime(*metadata.mtimeNanoseconds);
         if (!checked) {
             return tl::unexpected<Error>(checked.error());
         }
 
-        auto id = fileIdOf(opened.handle);
-        if (!id) {
-            return tl::unexpected<Error>(id.error());
-        }
         deferDirectoryTime(path, *id, *metadata.mtimeNanoseconds);
     }
     return EntryResult{};
 }
 
-Result<PendingFile> Extractor::beginFile(const ArchivePath& path, const EntryMetadata& metadata) {
+Result<PendingFile> Extractor::beginFile(
+    const ArchivePath& path,
+    const EntryMetadata& metadata,
+    std::optional<std::uint64_t> size
+) {
     auto entry = beginEntry(path);
     if (!entry) {
         return tl::unexpected<Error>(entry.error());
@@ -460,7 +508,17 @@ Result<PendingFile> Extractor::beginFile(const ArchivePath& path, const EntryMet
         openRelative(parent->get(), *name, FILE_READ_ATTRIBUTES, shareAll, FILE_OPEN, 0);
     if (isSuccess(existing.status)) {
         if (policy_.overwrite == OverwritePolicy::Never) {
-            return fail(ErrorKind::AlreadyExists, "target already exists");
+            if (!policy_.keepIdentical) {
+                return fail(ErrorKind::AlreadyExists, "target already exists");
+            }
+
+            auto readable = openComparable(parent->get(), *name, size);
+            if (!readable) {
+                return tl::unexpected<Error>(readable.error());
+            }
+            pending.file_ = std::move(*readable);
+            pending.state_ = PendingFile::State::Comparing;
+            return pending;
         }
         if (policy_.overwrite == OverwritePolicy::Skip) {
             pending.state_ = PendingFile::State::Skipping;

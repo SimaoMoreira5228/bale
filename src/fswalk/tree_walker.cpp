@@ -1,9 +1,12 @@
 #include "fswalk/tree_walker.hpp"
 
+#include "base/endian.hpp"
 #include "security/archive_path.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstring>
 #include <limits>
 #include <system_error>
 #include <utility>
@@ -13,6 +16,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winioctl.h>
 #else
 #include <cerrno>
 #include <sys/stat.h>
@@ -40,7 +44,7 @@ enum class NodeType : std::uint8_t {
 
 struct NodeInfo {
     NodeType type = NodeType::Special;
-    std::optional<std::int64_t> mtimeNanoseconds;
+    std::optional<std::int64_t> mtimeNanoseconds{};
     std::uint32_t mode = 0;
     std::uint64_t device = 0;
     std::uint64_t inode = 0;
@@ -93,7 +97,94 @@ tl::unexpected<Error> systemError(std::string_view what, const std::error_code& 
 
 #ifdef _WIN32
 
+struct ReparsePoint {
+    ULONG tag = 0;
+    std::wstring target{};
+};
+
+// WORKAROUND: MinGW's std::filesystem neither detects nor reads Windows symlinks.
+std::optional<ReparsePoint> reparsePointOf(const fs::path& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        return std::nullopt;
+    }
+
+    HANDLE handle = CreateFileW(
+        path.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr
+    );
+    if (handle == INVALID_HANDLE_VALUE) {
+        return std::nullopt;
+    }
+
+    std::array<std::byte, std::size_t{16} * 1024> buffer{};
+    DWORD size = 0;
+    const BOOL queried = DeviceIoControl(
+        handle,
+        FSCTL_GET_REPARSE_POINT,
+        nullptr,
+        0,
+        buffer.data(),
+        static_cast<DWORD>(buffer.size()),
+        &size,
+        nullptr
+    );
+    CloseHandle(handle);
+    if (!queried || size < sizeof(std::uint32_t)) {
+        return std::nullopt;
+    }
+
+    ReparsePoint point{.tag = loadLe<std::uint32_t>(buffer.data())};
+    constexpr std::size_t namesAt = 20;
+    if (point.tag != IO_REPARSE_TAG_SYMLINK || size < namesAt) {
+        return point;
+    }
+
+    std::size_t offset = loadLe<std::uint16_t>(buffer.data() + 12);
+    std::size_t length = loadLe<std::uint16_t>(buffer.data() + 14);
+    if (length == 0) {
+        offset = loadLe<std::uint16_t>(buffer.data() + 8);
+        length = loadLe<std::uint16_t>(buffer.data() + 10);
+    }
+    if (offset + length > size - namesAt) {
+        return point;
+    }
+
+    point.target.resize(length / sizeof(wchar_t));
+    std::memcpy(
+        point.target.data(),
+        buffer.data() + namesAt + offset,
+        point.target.size() * sizeof(wchar_t)
+    );
+    return point;
+}
+
+fs::path readLink(const fs::path& path, std::error_code& error) {
+    auto point = reparsePointOf(path);
+    if (!point || point->target.empty()) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return {};
+    }
+
+    error.clear();
+    return fs::path(std::move(point->target));
+}
+
 Result<NodeInfo> inspect(const fs::path& path) {
+    auto point = reparsePointOf(path);
+    if (point && point->tag == IO_REPARSE_TAG_SYMLINK) {
+        return NodeInfo{.type = NodeType::Symlink};
+    }
+    // NOTE: junctions and other name surrogates lead elsewhere; other tags are ordinary files.
+    if (point && IsReparseTagNameSurrogate(point->tag)) {
+        return NodeInfo{};
+    }
+
     std::error_code error;
     auto status = fs::symlink_status(path, error);
     if (error) {
@@ -127,6 +218,10 @@ Result<NodeInfo> inspect(const fs::path& path) {
 }
 
 #else
+
+fs::path readLink(const fs::path& path, std::error_code& error) {
+    return fs::read_symlink(path, error);
+}
 
 std::optional<std::int64_t> combineTime(std::int64_t seconds, std::int64_t nanoseconds) {
     constexpr std::int64_t perSecond = 1'000'000'000;
@@ -183,7 +278,7 @@ Result<PathStatus> statPath(const fs::path& path, const Limits& limits) {
         status.kind = WalkKind::Directory;
         return status;
     case NodeType::Symlink: {
-        auto target = fs::read_symlink(path, error);
+        auto target = readLink(path, error);
         if (error) {
             return systemError("cannot read symlink", error);
         }
@@ -359,7 +454,7 @@ Result<bool> TreeWalker::visit(const Child& child) {
         return true;
     case NodeType::Symlink: {
         std::error_code linkError;
-        auto target = fs::read_symlink(child.path, linkError);
+        auto target = readLink(child.path, linkError);
         if (linkError) {
             return systemError("cannot read symlink", linkError);
         }

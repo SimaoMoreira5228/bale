@@ -90,7 +90,7 @@ const std::array rejected{
     Rejected{"C:\\x"sv, portable, ErrorKind::UnsafePath, "drive-letter prefix in path"},
     Rejected{"C:x"sv, portable, ErrorKind::UnsafePath, "drive-letter prefix in path"},
     Rejected{"z:/x"sv, posixRaw, ErrorKind::UnsafePath, "drive-letter prefix in path"},
-    Rejected{"./C:t"sv, posixRaw, ErrorKind::UnsafePath, "drive-letter prefix in path"},
+    Rejected{"./C:"sv, posixRaw, ErrorKind::UnsafePath, "drive-letter prefix in path"},
     Rejected{".//z:/x"sv, posixUtf8, ErrorKind::UnsafePath, "drive-letter prefix in path"},
     Rejected{"a\0b"sv, portable, ErrorKind::UnsafePath, "NUL byte in path"},
     Rejected{"a/\0"sv, posixRaw, ErrorKind::UnsafePath, "NUL byte in path"},
@@ -202,6 +202,7 @@ const std::array accepted{
     Accepted{"a/b/c"sv, strict, "a/b/c"sv, 3, false},
     Accepted{"\xFF\xFE/CON/name./a:b"sv, posixRaw, "\xFF\xFE/CON/name./a:b"sv, 4, false},
     Accepted{"..\\a"sv, posixRaw, "..\\a"sv, 1, false},
+    Accepted{"a:b/what?"sv, posixUtf8, "a:b/what?"sv, 2, false},
     Accepted{"tab\there/"sv, posixUtf8, "tab\there"sv, 1, true},
 };
 

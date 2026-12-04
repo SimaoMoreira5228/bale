@@ -276,6 +276,27 @@ TEST_CASE("Extractor writes nested entries with masked modes and restored mtimes
 }
 
 #ifndef _WIN32
+TEST_CASE("Extractor leaves directories that already existed as they were") {
+    TempTree tree;
+    const fs::path existing = tree.root() / "existing";
+    fs::create_directory(existing);
+    fs::permissions(existing, fs::perms::owner_all);
+    const auto before = mtimeOf(existing);
+
+    auto extractor = openExtractor(tree);
+    REQUIRE(extractor.createDirectory(
+        at("existing"),
+        EntryMetadata{.mode = 0777, .mtimeNanoseconds = 1'000'000'000}
+    ));
+    REQUIRE(extractor.createDirectory(at("made/inner"), withMode(0700)));
+    REQUIRE(extractor.createDirectory(at("made"), withMode(0700)));
+    REQUIRE(extractor.finish());
+
+    CHECK(modeOf(existing) == 0700);
+    CHECK(mtimeOf(existing) == before);
+    CHECK(modeOf(tree.root() / "made") == 0700);
+}
+
 TEST_CASE("Extractor never follows a symlink planted in the destination") {
     TempTree tree;
     fs::create_directory_symlink(tree.outside(), tree.root() / "escape");

@@ -3,7 +3,6 @@
 #include "base/error.hpp"
 #include "extract/entry_filter.hpp"
 #include "extract/extractor.hpp"
-#include "io/file.hpp"
 #include "security/archive_path.hpp"
 #include "transfer/manifest.hpp"
 
@@ -36,15 +35,9 @@ class EntryWriter {
     EntryWriter& operator=(EntryWriter&&) = delete;
     ~EntryWriter() = default;
 
-    [[nodiscard]] Result<void> begin(const ManifestEntry& entry);
-
-    [[nodiscard]] Result<std::optional<File>> openExisting(const ManifestEntry& entry);
-
-    [[nodiscard]] Result<bool> keepExistingLink(const ManifestEntry& entry);
-
-    void countUnchanged() {
-        ++progress_.unchanged;
-    }
+    // NOTE: size is the content length when the sender states it before the data.
+    [[nodiscard]] Result<void>
+    begin(const ManifestEntry& entry, std::optional<std::uint64_t> size = std::nullopt);
 
     [[nodiscard]] bool needsData() const {
         return file_ && !file_->skipping();
@@ -78,6 +71,8 @@ class EntryWriter {
     );
 
     [[nodiscard]] Result<ArchivePath> normalize(const ManifestEntry& entry);
+    [[nodiscard]] Result<bool>
+    matchesExistingLink(const ArchivePath& path, const ManifestEntry& entry);
     void count(const EntryResult& result);
 
     // NOTE: a pending file points into its extractor, which must not move and must outlive it.
@@ -88,6 +83,7 @@ class EntryWriter {
     std::filesystem::path destination_;
     OverwritePolicy overwrite_;
     SymlinkPolicy symlinks_;
+    bool windowsNames_;
     std::string path_;
     WriteProgress progress_;
 };

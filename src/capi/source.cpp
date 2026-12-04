@@ -112,14 +112,14 @@ void bale_scan_destroy(bale_scan* scan) {
     delete scan;
 }
 
-bale_bytes bale_source_manifest(const bale_source* source) {
+bale_bytes bale_source_get_manifest(const bale_source* source) {
     if (source == nullptr) {
         return {};
     }
     return bytesOf(source->source.manifest().encoded());
 }
 
-bale_totals bale_source_totals(const bale_source* source) {
+bale_totals bale_source_get_totals(const bale_source* source) {
     if (source == nullptr) {
         return {};
     }

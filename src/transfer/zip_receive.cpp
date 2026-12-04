@@ -20,7 +20,7 @@ constexpr std::size_t scratchSize = std::size_t{256} << 10;
 constexpr std::uint64_t stepSize = std::uint64_t{8} << 20;
 constexpr std::uint64_t entryCost = std::uint64_t{64} << 10;
 
-Result<ZipTotals> measure(const zip::Reader& reader, const Limits& limits) {
+Result<ZipTotals> measure(const zip::Reader& reader, const Limits& limits, bool windowsNames) {
     Budget budget(limits);
     ZipTotals totals;
     std::string name;
@@ -43,7 +43,8 @@ Result<ZipTotals> measure(const zip::Reader& reader, const Limits& limits) {
             return tl::unexpected<Error>(decoded.error());
         }
         auto raw = std::as_bytes(std::span(*decoded));
-        auto path = normalizeArchivePath(raw, PathPolicy{}, limits, normalized);
+        auto path =
+            normalizeArchivePath(raw, PathPolicy{.windowsSafe = windowsNames}, limits, normalized);
         if (!path) {
             return tl::unexpected<Error>(path.error());
         }
@@ -112,7 +113,7 @@ Result<void> ZipReceive::State::begin() {
         return writer->begin(described);
     }
 
-    auto begun = writer->begin(described);
+    auto begun = writer->begin(described, entry.uncompressedSize);
     if (!begun) {
         return begun;
     }
@@ -198,7 +199,7 @@ Result<ZipReceive> ZipReceive::open(const std::filesystem::path& archive, const 
         return tl::unexpected<Error>(reader.error());
     }
 
-    auto totals = measure(*reader, limits);
+    auto totals = measure(*reader, limits, hostWindowsNames);
     if (!totals) {
         return tl::unexpected<Error>(totals.error());
     }
@@ -218,6 +219,13 @@ ZipReceive::start(const std::filesystem::path& destination, const ExtractPolicy&
     if (state.totals.entries > policy.limits.maxEntries ||
         state.totals.bytes > policy.limits.maxTotalBytes) {
         return fail(ErrorKind::LimitExceeded, "archive totals exceed the extraction limits");
+    }
+
+    if (policy.windowsNames && !hostWindowsNames) {
+        auto checked = measure(state.reader, policy.limits, true);
+        if (!checked) {
+            return tl::unexpected<Error>(checked.error());
+        }
     }
 
     auto writer = EntryWriter::open(destination, policy);

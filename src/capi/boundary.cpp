@@ -126,6 +126,9 @@ Result<ExtractPolicy> policyFrom(const bale_extract_policy* policy) {
     }
 
     result.limits = limitsFrom(&policy->limits);
+    if (policy->portable_names) {
+        result.windowsNames = true;
+    }
     switch (policy->overwrite) {
     case BALE_OVERWRITE_NEVER:
         result.overwrite = OverwritePolicy::Never;

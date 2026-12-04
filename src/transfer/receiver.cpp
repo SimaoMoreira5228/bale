@@ -9,9 +9,6 @@ struct Receiver::Commit {
     }
 
     EntryWriter writer;
-    std::optional<File> existing;
-    std::vector<std::byte> buffer;
-    std::uint64_t offset = 0;
     std::size_t entry = 0;
     std::uint32_t chunk = 0;
     bool open = false;
@@ -157,31 +154,8 @@ Result<bool> Receiver::advanceCommit() {
     }
 
     const ManifestEntry& entry = entries[commit.entry];
-    if (commit.existing) {
-        return compareExisting(entry);
-    }
     if (!commit.open) {
-        auto kept = commit.writer.keepExistingLink(entry);
-        if (!kept) {
-            return tl::unexpected<Error>(kept.error());
-        }
-        if (*kept) {
-            ++commit.entry;
-            return false;
-        }
-
-        auto existing = commit.writer.openExisting(entry);
-        if (!existing) {
-            return tl::unexpected<Error>(existing.error());
-        }
-        if (*existing) {
-            commit.existing = std::move(*existing);
-            commit.offset = 0;
-            commit.chunk = 0;
-            return compareExisting(entry);
-        }
-
-        auto begun = commit.writer.begin(entry);
+        auto begun = commit.writer.begin(entry, entry.size);
         if (!begun) {
             return tl::unexpected<Error>(begun.error());
         }
@@ -205,31 +179,6 @@ Result<bool> Receiver::advanceCommit() {
         return tl::unexpected<Error>(ended.error());
     }
     commit.open = false;
-    ++commit.entry;
-    return false;
-}
-
-Result<bool> Receiver::compareExisting(const ManifestEntry& entry) {
-    Commit& commit = *commit_;
-    if (commit.chunk < entry.chunkCount) {
-        const ChunkKey& key = manifest_.chunksOf(entry)[commit.chunk];
-        commit.buffer.resize(static_cast<std::size_t>(key.length));
-        auto read = commit.existing->readExactAt(commit.offset, commit.buffer);
-        if (!read) {
-            return tl::unexpected<Error>(read.error());
-        }
-        if (archive::chunkKeyOf(commit.buffer) != key) {
-            return fail(ErrorKind::AlreadyExists, "target already exists with other content");
-        }
-        commit.offset += key.length;
-        ++commit.chunk;
-        if (commit.chunk < entry.chunkCount) {
-            return false;
-        }
-    }
-
-    commit.existing.reset();
-    commit.writer.countUnchanged();
     ++commit.entry;
     return false;
 }

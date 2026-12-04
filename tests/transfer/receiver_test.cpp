@@ -1,5 +1,6 @@
 #include "transfer/receiver.hpp"
 
+#include "fswalk/tree_walker.hpp"
 #include "io/temp_file.hpp"
 #include "transfer/chunk_source.hpp"
 #include "transfer/source_scan.hpp"
@@ -591,11 +592,8 @@ TEST_CASE("a repeated commit keeps a matching symlink and refuses a different on
         return std::pair(result, receiver->commitProgress().unchanged);
     };
 
-    // MinGW cannot read links back, and Windows may refuse to create them at all.
-    std::error_code unreadable;
-    const bool created = send("here").first.has_value();
-    static_cast<void>(fs::read_symlink(temp.path() / "out" / "link", unreadable));
-    if (!created || unreadable) {
+    // NOTE: Windows may refuse to create links at all.
+    if (!send("here").first) {
         return;
     }
     const auto again = send("./here");
@@ -605,5 +603,7 @@ TEST_CASE("a repeated commit keeps a matching symlink and refuses a different on
     const auto other = send("there");
     REQUIRE_FALSE(other.first);
     CHECK(other.first.error().kind == ErrorKind::AlreadyExists);
-    CHECK(fs::read_symlink(temp.path() / "out" / "link") == "here");
+    auto kept = statPath(temp.path() / "out" / "link");
+    REQUIRE(kept);
+    CHECK(kept->target == "here");
 }

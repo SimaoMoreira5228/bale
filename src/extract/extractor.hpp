@@ -52,6 +52,12 @@ inline constexpr bool hostCaseInsensitive = true;
 inline constexpr bool hostCaseInsensitive = false;
 #endif
 
+#ifdef _WIN32
+inline constexpr bool hostWindowsNames = true;
+#else
+inline constexpr bool hostWindowsNames = false;
+#endif
+
 struct ExtractPolicy {
     Limits limits;
     OverwritePolicy overwrite = OverwritePolicy::Never;
@@ -59,6 +65,8 @@ struct ExtractPolicy {
     HardLinkPolicy hardLinks = HardLinkPolicy::Allow;
     SpecialFilePolicy specialFiles = SpecialFilePolicy::Skip;
     bool caseInsensitive = hostCaseInsensitive;
+    bool windowsNames = hostWindowsNames;
+    bool keepIdentical = false;
     bool durable = false;
     bool restoreMtime = true;
     bool restoreSpecialModeBits = false;
@@ -79,6 +87,7 @@ enum class EntryOutcome : std::uint8_t {
     Extracted,
     Skipped,
     Filtered,
+    Unchanged,
 };
 
 struct EntryResult {
@@ -137,6 +146,10 @@ class PendingFile {
         return state_ == State::Skipping;
     }
 
+    [[nodiscard]] bool comparing() const {
+        return state_ == State::Comparing;
+    }
+
     [[nodiscard]] Result<void> write(std::span<const std::byte> data);
     [[nodiscard]] Result<EntryResult> commit();
 
@@ -146,6 +159,7 @@ class PendingFile {
     enum class State : std::uint8_t {
         Writing,
         Skipping,
+        Comparing,
         Failed,
         Done,
     };
@@ -190,8 +204,11 @@ class Extractor {
     [[nodiscard]] Result<EntryResult>
     createDirectory(const ArchivePath& path, const EntryMetadata& metadata = {});
 
-    [[nodiscard]] Result<PendingFile>
-    beginFile(const ArchivePath& path, const EntryMetadata& metadata = {});
+    [[nodiscard]] Result<PendingFile> beginFile(
+        const ArchivePath& path,
+        const EntryMetadata& metadata = {},
+        std::optional<std::uint64_t> size = std::nullopt
+    );
 
     [[nodiscard]] Result<EntryResult> createSymlink(
         const ArchivePath& path,
@@ -258,6 +275,9 @@ class Extractor {
     [[nodiscard]] Result<OsHandle> openParent(std::string_view path, bool create);
     [[nodiscard]] Result<OsHandle> openTemporary(const OsHandle& directory, TempName& name);
     [[nodiscard]] Result<void> writeData(const OsHandle& file, std::span<const std::byte> data);
+    [[nodiscard]] Result<std::size_t> readData(const OsHandle& file, std::span<std::byte> out);
+    [[nodiscard]] Result<void> compareData(const OsHandle& file, std::span<const std::byte> data);
+    [[nodiscard]] Result<EntryResult> finishComparison(const OsHandle& file);
     [[nodiscard]] Result<EntryResult> place(
         const OsHandle& directory,
         const OsHandle& entry,
@@ -272,6 +292,8 @@ class Extractor {
     Budget budget_;
     CaseFoldSet caseFold_;
     FileIdSet extractedFiles_;
+    FileIdSet createdDirectories_;
+    std::vector<std::byte> compared_;
     std::vector<DeferredTime> deferredTimes_;
     std::string deferredPaths_;
     std::string component_;

@@ -106,6 +106,7 @@ commands:
       --include <glob>        only extract matching paths; a plain directory also takes its subtree
       --exclude <glob>        skip matching paths, wins over --include; * and ? stop at /, ** crosses
       --allow-symlinks        create symlinks whose target stays inside the output
+      --portable-names        refuse names Windows cannot hold (always done on Windows)
       --sync                  flush every file to disk before moving it into place
       --key-file <path>       recipient secret keys for encrypted archives
       --verify-key <hex>      require a commit signature from this Ed25519 public key (repeatable)
@@ -1039,6 +1040,10 @@ int runExtract(std::span<const std::string_view> arguments) {
         }
         if (argument == "--skip-existing") {
             policy.overwrite = bale::OverwritePolicy::Skip;
+            continue;
+        }
+        if (argument == "--portable-names") {
+            policy.windowsNames = true;
             continue;
         }
         if (argument == "--allow-symlinks") {

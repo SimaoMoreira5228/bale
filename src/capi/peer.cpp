@@ -14,6 +14,7 @@ struct bale_zip {
     }
 
     transfer::ZipReceive receive;
+    bool extracting = false;
     bool broken = false;
 };
 
@@ -105,6 +106,9 @@ bale_status bale_zip_extract_start(
     bale_error* error
 ) {
     return guardHandle(zip, error, [&] {
+        if (zip->extracting) {
+            return invalidArgument(error, "extraction already started");
+        }
         auto path = pathFrom(destination);
         if (!path) {
             return report(error, path.error());
@@ -113,14 +117,16 @@ bale_status bale_zip_extract_start(
         if (!chosen) {
             return report(error, chosen.error());
         }
-        return statusFrom(zip->receive.start(*path, *chosen), error);
+        auto started = zip->receive.start(*path, *chosen);
+        zip->extracting = started.has_value();
+        return statusFrom(started, error);
     });
 }
 
 bale_status bale_zip_extract_step(bale_zip* zip, bool* done, bale_error* error) {
     return guardHandle(zip, error, [&] {
-        if (done == nullptr) {
-            return invalidArgument(error, "done is null");
+        if (done == nullptr || !zip->extracting) {
+            return invalidArgument(error, "done is null or extraction has not been started");
         }
         auto stepped = zip->receive.step();
         if (!stepped) {

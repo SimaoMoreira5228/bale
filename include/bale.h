@@ -62,8 +62,9 @@ typedef struct bale_limits {
 typedef enum bale_codec { BALE_CODEC_ZSTD = 0, BALE_CODEC_LZ4 = 1, BALE_CODEC_NONE = 2 } bale_codec;
 
 /*
- * Content-defined chunks keep matching after bytes are inserted or removed, so a repeat send of
- * edited files reuses more of what the receiver holds.
+ * Fixed chunks are 1 MiB. Content-defined chunks are 256 KiB to 4 MiB, 1 MiB on average, and keep
+ * matching after bytes are inserted or removed, so a repeat send of edited files reuses more of
+ * what the receiver holds.
  */
 typedef enum bale_chunking {
     BALE_CHUNKING_FIXED = 0,
@@ -79,6 +80,7 @@ typedef struct bale_transfer_options {
     uint32_t chunking;
 } bale_transfer_options;
 
+/* Under NEVER, an existing identical file or link is left as it is and counted as unchanged. */
 typedef enum bale_overwrite {
     BALE_OVERWRITE_NEVER = 0,
     BALE_OVERWRITE_REPLACE = 1,
@@ -91,10 +93,15 @@ typedef enum bale_symlinks {
     BALE_SYMLINKS_ALLOW_CONTAINED = 2
 } bale_symlinks;
 
+/*
+ * Directories that already exist are never modified. Names Windows cannot hold are refused on
+ * Windows, and elsewhere only with portable_names.
+ */
 typedef struct bale_extract_policy {
     bale_limits limits;
     uint32_t overwrite;
     uint32_t symlinks;
+    bool portable_names;
 } bale_extract_policy;
 
 /* An empty or NULL name is allowed for a directory and places its contents at the root. */
@@ -135,10 +142,10 @@ typedef struct bale_scan bale_scan;
 typedef struct bale_source bale_source;
 
 typedef struct bale_scan_progress {
-    uint64_t hashed_bytes;
+    uint64_t bytes;
     uint64_t total_bytes;
-    uint64_t entries;
-    bool listed; /* until then entries and total_bytes keep growing */
+    uint64_t total_entries;
+    bool listed; /* until then the totals keep growing */
 } bale_scan_progress;
 
 bale_status bale_scan_start(
@@ -155,8 +162,8 @@ bale_status bale_scan_finish(bale_scan* scan, bale_source** source, bale_error* 
 void bale_scan_destroy(bale_scan* scan);
 
 /* The manifest and skipped paths live as long as the source. */
-bale_bytes bale_source_manifest(const bale_source* source);
-bale_totals bale_source_totals(const bale_source* source);
+bale_bytes bale_source_get_manifest(const bale_source* source);
+bale_totals bale_source_get_totals(const bale_source* source);
 size_t bale_source_skipped_count(const bale_source* source);
 bale_skipped bale_source_skipped_at(const bale_source* source, size_t index);
 /* keys stay valid until the next decode. */
@@ -182,10 +189,10 @@ void bale_source_destroy(bale_source* source);
 typedef struct bale_receiver bale_receiver;
 
 typedef struct bale_receive_progress {
-    uint64_t entries;
+    uint64_t total_entries;
     uint64_t total_bytes;
-    uint64_t chunks;
-    uint64_t chunk_bytes;
+    uint64_t total_chunks;
+    uint64_t total_chunk_bytes;
     uint64_t missing_chunks;
     uint64_t missing_bytes;
 } bale_receive_progress;
@@ -193,7 +200,6 @@ typedef struct bale_receive_progress {
 typedef struct bale_write_progress {
     uint64_t extracted;
     uint64_t skipped;
-    uint64_t filtered;
     uint64_t unchanged; /* existing identical files and links left as they were */
     uint64_t bytes;
 } bale_write_progress;
@@ -253,7 +259,7 @@ bale_status bale_receiver_commit_start(
 );
 /*
  * A successful commit removes the stored state. A failed one ends the commit and may be started
- * again: under BALE_OVERWRITE_NEVER, targets that already hold the expected content are kept.
+ * again.
  */
 bale_status bale_receiver_commit_step(bale_receiver* receiver, bool* done, bale_error* error);
 bale_write_progress bale_receiver_get_commit_progress(const bale_receiver* receiver);
@@ -320,7 +326,7 @@ typedef struct bale_stream_chunk {
 } bale_stream_chunk;
 
 /* options->workers is ignored. */
-bale_status bale_stream_writer_create(
+bale_status bale_stream_writer_open(
     const bale_transfer_options* options,
     bale_stream_writer** writer,
     bale_error* error
@@ -355,12 +361,12 @@ void bale_stream_writer_destroy(bale_stream_writer* writer);
 
 typedef struct bale_stream_receiver bale_stream_receiver;
 
-typedef struct bale_stream_status {
+typedef struct bale_stream_progress {
     bale_totals announced;
     bale_write_progress written;
     bool awaiting_chunk;
     bool finished;
-} bale_stream_status;
+} bale_stream_progress;
 
 bale_status bale_stream_receiver_open(
     const char* destination,
@@ -380,7 +386,7 @@ bale_status bale_stream_receiver_accept_chunk(
     size_t message_size,
     bale_error* error
 );
-bale_stream_status bale_stream_receiver_get_status(const bale_stream_receiver* receiver);
+bale_stream_progress bale_stream_receiver_get_progress(const bale_stream_receiver* receiver);
 void bale_stream_receiver_destroy(bale_stream_receiver* receiver);
 
 /*
@@ -435,7 +441,8 @@ void bale_upload_destroy(bale_upload* upload);
 /*
  * Single entries named by an untrusted peer. begin takes a relative path with '/' separators; a
  * directory or symlink is created by begin but still needs commit. abort and destroy drop an
- * uncommitted file. finish applies directory times.
+ * uncommitted file. finish applies directory times. Under BALE_OVERWRITE_NEVER the data of an
+ * existing file is compared as it arrives, so a difference fails write or commit.
  */
 typedef struct bale_destination bale_destination;
 
@@ -490,7 +497,7 @@ typedef struct bale_pack_progress {
  * readers write symlink entries as plain files, so a link to a file inside the inputs is packed as
  * a copy of that file and any other link is reported as skipped.
  */
-bale_status bale_pack_zip(
+bale_status bale_pack_zip_start(
     const bale_input* inputs,
     size_t input_count,
     const char* output_path,
@@ -499,7 +506,7 @@ bale_status bale_pack_zip(
     bale_error* error
 );
 /* cpio as AirDrop uploads it. The sink runs on the thread calling bale_pack_step. */
-bale_status bale_pack_cpio(
+bale_status bale_pack_cpio_start(
     const bale_input* inputs,
     size_t input_count,
     uint32_t compression,
@@ -518,7 +525,7 @@ void bale_pack_destroy(bale_pack* pack);
 
 /*
  * The entries of a manifest, for showing what is offered before a receiver is opened. Nothing is
- * written. A sender passes the bytes of bale_source_manifest.
+ * written. A sender passes the bytes of bale_source_get_manifest.
  */
 
 typedef struct bale_manifest bale_manifest;
@@ -537,7 +544,7 @@ bale_status bale_manifest_open(
     bale_manifest** manifest,
     bale_error* error
 );
-bale_totals bale_manifest_totals(const bale_manifest* manifest);
+bale_totals bale_manifest_get_totals(const bale_manifest* manifest);
 size_t bale_manifest_entry_count(const bale_manifest* manifest);
 /* Entries are in path byte order; their strings live as long as the manifest. */
 bale_manifest_entry bale_manifest_entry_at(const bale_manifest* manifest, size_t index);

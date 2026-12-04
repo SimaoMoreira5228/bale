@@ -76,6 +76,10 @@ class Session {
         return filter_.selected(path);
     }
 
+    [[nodiscard]] bool windowsNames() const {
+        return pathPolicy_.windowsSafe;
+    }
+
     [[nodiscard]] Result<ArchivePath> path(std::string_view raw) {
         return normalizeArchivePath(std::as_bytes(std::span(raw)), pathPolicy_, limits_, path_);
     }
@@ -273,7 +277,7 @@ ExitCode extractSingleFile(std::string_view argument, OpenedArchive archive, Ses
     }
 
     std::string normalized;
-    auto path = singleFileName(argument, *stream, normalized);
+    auto path = singleFileName(argument, *stream, session.windowsNames(), normalized);
     if (!path) {
         session.fail(argument, path.error());
         return session.finish();
@@ -1049,7 +1053,7 @@ ExitCode extractArchive(
         return reportFailure(destination, extractor.error());
     }
 
-    PathPolicy pathPolicy;
+    PathPolicy pathPolicy{.windowsSafe = policy.windowsNames};
     if (archive->format.container == Container::Bale) {
         Session session(std::move(*extractor), destination, policy, pathPolicy);
         return extractBale(

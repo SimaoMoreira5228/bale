@@ -222,7 +222,51 @@ TEST_CASE("a ZIP with a traversal name is refused before anything is written") {
     CHECK(receive.error().kind == ErrorKind::UnsafePath);
 }
 
+TEST_CASE("a repeated upload keeps identical files and never replaces different ones") {
+    test::TempPath temp;
+    const auto out = temp.path() / "out";
+    auto upload = [&out](std::string_view data) {
+        auto receive = CpioReceive::open(out, {});
+        REQUIRE(receive);
+        auto pushed = push(*receive, plainCpio("a.txt", data), 3);
+        if (pushed) {
+            pushed = receive->finish();
+        }
+        return std::pair(pushed, receive->progress().unchanged);
+    };
+
+    REQUIRE(upload("hello").first);
+    const auto again = upload("hello");
+    CHECK(again.first);
+    CHECK(again.second == 1);
+
+    for (std::string_view other : {"jello", "hell", "hello!"}) {
+        CAPTURE(other);
+        const auto refused = upload(other);
+        REQUIRE_FALSE(refused.first);
+        CHECK(refused.first.error().kind == ErrorKind::AlreadyExists);
+        CHECK(contentsOf(out / "a.txt") == "hello");
+        CHECK(countFiles(out) == 1);
+    }
+}
+
 #ifndef _WIN32
+TEST_CASE("names only Windows refuses are received unless the policy asks for portable names") {
+    test::TempPath temp;
+    auto receive = [&temp](const ExtractPolicy& policy) {
+        auto opened = CpioReceive::open(temp.path() / "out", policy);
+        REQUIRE(opened);
+        auto pushed = push(*opened, plainCpio("a:what?", "x"), 4096);
+        return pushed ? opened->finish() : pushed;
+    };
+
+    ExtractPolicy portableNames;
+    portableNames.windowsNames = true;
+    CHECK_FALSE(receive(portableNames));
+    CHECK(receive({}));
+    CHECK(contentsOf(temp.path() / "out" / "a:what?") == "x");
+}
+
 TEST_CASE("a packed ZIP copies contained links and reports the others") {
     test::TempPath temp;
     auto tree = temp.path() / "tree";

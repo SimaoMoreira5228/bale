@@ -16,6 +16,7 @@ constexpr std::uint32_t defaultFileMode = 0644;
 constexpr std::uint32_t defaultDirectoryMode = 0755;
 constexpr std::uint32_t ownerAccess = 0700;
 constexpr std::size_t minimumIdSlots = 64;
+constexpr std::size_t compareChunkBytes = std::size_t{256} << 10;
 constexpr std::uint64_t emptyId = ~std::uint64_t{0};
 
 [[nodiscard]] constexpr std::uint64_t mix(std::uint64_t value) {
@@ -108,7 +109,7 @@ PendingFile::~PendingFile() {
 }
 
 void PendingFile::discard() {
-    if (file_.valid() && state_ != State::Done) {
+    if (file_.valid() && state_ == State::Writing) {
         owner_->removeTemporary(directory_, file_, tempName_.data());
     }
     file_.reset();
@@ -116,7 +117,7 @@ void PendingFile::discard() {
 }
 
 Result<void> PendingFile::write(std::span<const std::byte> data) {
-    if (state_ != State::Writing && state_ != State::Skipping) {
+    if (state_ == State::Failed || state_ == State::Done) {
         return fail(ErrorKind::Io, "pending file is no longer writable");
     }
 
@@ -131,7 +132,8 @@ Result<void> PendingFile::write(std::span<const std::byte> data) {
         return {};
     }
 
-    auto written = owner_->writeData(file_, data);
+    auto written = state_ == State::Comparing ? owner_->compareData(file_, data)
+                                              : owner_->writeData(file_, data);
     if (!written) {
         discard();
         state_ = State::Failed;
@@ -146,6 +148,12 @@ Result<EntryResult> PendingFile::commit() {
             .outcome = EntryOutcome::Skipped,
             .reason = "target already exists",
         };
+    }
+    if (state_ == State::Comparing) {
+        auto compared = owner_->finishComparison(file_);
+        state_ = compared ? State::Done : State::Failed;
+        file_.reset();
+        return compared;
     }
     if (state_ != State::Writing) {
         return fail(ErrorKind::Io, "pending file cannot be committed");
@@ -224,8 +232,9 @@ Extractor::normalizeLinkTarget(std::string_view target, std::uint32_t parentDept
     if (target.find('\0') != std::string_view::npos) {
         return fail(ErrorKind::UnsafePath, "NUL byte in symlink target");
     }
-    if (target.front() == '/' ||
-        (target.size() >= 2 && isAsciiAlpha(target[0]) && target[1] == ':')) {
+    const bool drive = target.size() >= 2 && isAsciiAlpha(target[0]) && target[1] == ':' &&
+        (policy_.windowsNames || target.size() == 2 || target[2] == '/');
+    if (target.front() == '/' || drive) {
         return fail(ErrorKind::UnsafePath, "absolute symlink target");
     }
     if (target.find('\\') != std::string_view::npos) {
@@ -276,6 +285,38 @@ Extractor::normalizeLinkTarget(std::string_view target, std::uint32_t parentDept
         linkTarget_ = ".";
     }
     return linkTarget_;
+}
+
+Result<void> Extractor::compareData(const OsHandle& file, std::span<const std::byte> data) {
+    compared_.resize(compareChunkBytes);
+    while (!data.empty()) {
+        auto buffer = std::span(compared_).first(std::min(data.size(), compared_.size()));
+        auto count = readData(file, buffer);
+        if (!count) {
+            return tl::unexpected<Error>(count.error());
+        }
+        if (*count == 0 || !std::ranges::equal(data.first(*count), buffer.first(*count))) {
+            return fail(ErrorKind::AlreadyExists, "target already exists with other content");
+        }
+
+        data = data.subspan(*count);
+    }
+    return {};
+}
+
+Result<EntryResult> Extractor::finishComparison(const OsHandle& file) {
+    std::byte extra{};
+    auto count = readData(file, std::span(&extra, 1));
+    if (!count) {
+        return tl::unexpected<Error>(count.error());
+    }
+    if (*count != 0) {
+        return fail(ErrorKind::AlreadyExists, "target already exists with other content");
+    }
+    return EntryResult{
+        .outcome = EntryOutcome::Unchanged,
+        .reason = "identical file already exists",
+    };
 }
 
 std::uint32_t Extractor::fileMode(const EntryMetadata& metadata) const {

@@ -51,10 +51,12 @@ tl::unexpected<Error> componentFailure(int directory, const char* name) {
     return fail(ErrorKind::UnsafePath, "symlink in extraction path");
 }
 
-Result<OsHandle> openDirectoryAt(int directory, const char* name, bool create, mode_t mode) {
+Result<OsHandle>
+openDirectoryAt(int directory, const char* name, bool create, mode_t mode, bool& created) {
     int fd = openAt(directory, name, directoryFlags);
     if (fd < 0 && errno == ENOENT && create) {
-        if (::mkdirat(directory, name, mode) != 0 && errno != EEXIST) {
+        created = ::mkdirat(directory, name, mode) == 0;
+        if (!created && errno != EEXIST) {
             return systemFailure(ErrorKind::Io, "cannot create directory");
         }
         fd = openAt(directory, name, directoryFlags);
@@ -197,9 +199,17 @@ Result<OsHandle> Extractor::openParent(std::string_view path, bool create) {
          slash = path.find('/', start)) {
         component_.assign(path.substr(start, slash - start));
 
-        auto next = openDirectoryAt(current.get(), component_.c_str(), create, mode);
+        bool created = false;
+        auto next = openDirectoryAt(current.get(), component_.c_str(), create, mode, created);
         if (!next) {
             return tl::unexpected<Error>(next.error());
+        }
+        if (created) {
+            struct stat status{};
+            if (::fstat(next->get(), &status) != 0) {
+                return systemFailure(ErrorKind::Io, "cannot inspect directory");
+            }
+            createdDirectories_.insert(fileIdOf(status));
         }
 
         current = std::move(*next);
@@ -237,6 +247,18 @@ Result<void> Extractor::writeData(const OsHandle& file, std::span<const std::byt
         data = data.subspan(static_cast<std::size_t>(count));
     }
     return {};
+}
+
+Result<std::size_t> Extractor::readData(const OsHandle& file, std::span<std::byte> out) {
+    while (true) {
+        const ssize_t count = ::read(file.get(), out.data(), out.size());
+        if (count >= 0) {
+            return static_cast<std::size_t>(count);
+        }
+        if (errno != EINTR) {
+            return systemFailure(ErrorKind::Io, "cannot read existing file");
+        }
+    }
 }
 
 void Extractor::removeTemporary(const OsHandle& directory, const OsHandle&, const char* tempName) {
@@ -319,6 +341,17 @@ Extractor::createDirectory(const ArchivePath& path, const EntryMetadata& metadat
     }
 
     OsHandle directory(fd);
+    struct stat status{};
+    if (::fstat(fd, &status) != 0) {
+        return systemFailure(ErrorKind::Io, "cannot inspect directory");
+    }
+    if (created) {
+        createdDirectories_.insert(fileIdOf(status));
+    }
+    if (!createdDirectories_.contains(fileIdOf(status))) {
+        return EntryResult{};
+    }
+
     if (::fchmod(fd, static_cast<mode_t>(directoryMode(metadata))) != 0) {
         return systemFailure(ErrorKind::Io, "cannot set directory permissions");
     }
@@ -329,10 +362,6 @@ Extractor::createDirectory(const ArchivePath& path, const EntryMetadata& metadat
             return tl::unexpected<Error>(checked.error());
         }
 
-        struct stat status{};
-        if (::fstat(fd, &status) != 0) {
-            return systemFailure(ErrorKind::Io, "cannot inspect directory");
-        }
         deferDirectoryTime(path, fileIdOf(status), *metadata.mtimeNanoseconds);
     }
 
@@ -345,7 +374,11 @@ Extractor::createDirectory(const ArchivePath& path, const EntryMetadata& metadat
     return EntryResult{};
 }
 
-Result<PendingFile> Extractor::beginFile(const ArchivePath& path, const EntryMetadata& metadata) {
+Result<PendingFile> Extractor::beginFile(
+    const ArchivePath& path,
+    const EntryMetadata& metadata,
+    std::optional<std::uint64_t> size
+) {
     auto entry = beginEntry(path);
     if (!entry) {
         return tl::unexpected<Error>(entry.error());
@@ -365,7 +398,23 @@ Result<PendingFile> Extractor::beginFile(const ArchivePath& path, const EntryMet
     struct stat status{};
     if (::fstatat(parent->get(), pending.leaf_.data(), &status, AT_SYMLINK_NOFOLLOW) == 0) {
         if (policy_.overwrite == OverwritePolicy::Never) {
-            return fail(ErrorKind::AlreadyExists, "target already exists");
+            const bool comparable = policy_.keepIdentical && S_ISREG(status.st_mode) &&
+                (!size || static_cast<std::uint64_t>(status.st_size) == *size);
+            if (!comparable) {
+                return fail(ErrorKind::AlreadyExists, "target already exists");
+            }
+
+            constexpr int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+            OsHandle existing(openAt(parent->get(), pending.leaf_.data(), flags));
+            struct stat opened{};
+            if (!existing.valid() || ::fstat(existing.get(), &opened) != 0 ||
+                !sameFile(opened, status)) {
+                return fail(ErrorKind::AlreadyExists, "target already exists");
+            }
+
+            pending.file_ = std::move(existing);
+            pending.state_ = PendingFile::State::Comparing;
+            return pending;
         }
         if (policy_.overwrite == OverwritePolicy::Skip) {
             pending.state_ = PendingFile::State::Skipping;

@@ -53,8 +53,12 @@ struct OpenedArchive {
 
 [[nodiscard]] Result<tar::Source> openTarSource(File file, Compression compression);
 
-[[nodiscard]] Result<ArchivePath>
-singleFileName(std::string_view archive, const CompressedStream& stream, std::string& out);
+[[nodiscard]] Result<ArchivePath> singleFileName(
+    std::string_view archive,
+    const CompressedStream& stream,
+    bool windowsNames,
+    std::string& out
+);
 
 void reportSkipped(const std::vector<SkippedPath>& skipped);
 

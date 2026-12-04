@@ -85,24 +85,24 @@ static bale_source* scan_tree(void) {
     }
     bale_scan_progress progress = bale_scan_get_progress(scan);
     CHECK(progress.listed);
-    CHECK(progress.entries == 4);
-    CHECK(progress.hashed_bytes == progress.total_bytes);
+    CHECK(progress.total_entries == 4);
+    CHECK(progress.bytes == progress.total_bytes);
     OK(bale_scan_finish(scan, &source, &failure));
     bale_scan_destroy(scan);
 
-    CHECK(bale_source_totals(source).bytes == big_size + 6);
+    CHECK(bale_source_get_totals(source).bytes == big_size + 6);
     CHECK(bale_source_skipped_count(source) == 0);
     return source;
 }
 
 static void manifest_listing(void) {
     bale_source* source = scan_tree();
-    bale_bytes bytes = bale_source_manifest(source);
+    bale_bytes bytes = bale_source_get_manifest(source);
     bale_manifest* manifest = NULL;
     OK(bale_manifest_open(bytes.data, bytes.size, NULL, &manifest, &failure));
     bale_source_destroy(source);
 
-    CHECK(bale_manifest_totals(manifest).bytes == big_size + 6);
+    CHECK(bale_manifest_get_totals(manifest).bytes == big_size + 6);
     CHECK(bale_manifest_entry_count(manifest) == 4);
     bale_manifest_entry file = bale_manifest_entry_at(manifest, 1);
     CHECK(strcmp(file.entry.path, "tree/big.bin") == 0);
@@ -116,7 +116,7 @@ static void manifest_listing(void) {
 }
 
 static bale_receiver* open_receiver(const bale_source* source) {
-    bale_bytes manifest = bale_source_manifest(source);
+    bale_bytes manifest = bale_source_get_manifest(source);
     bale_receiver* receiver = NULL;
     bool done = false;
     OK(bale_receiver_open("state", manifest.data, manifest.size, NULL, &receiver, &failure));
@@ -210,7 +210,7 @@ static void deliver_chunk(bale_stream_receiver* receiver, const bale_stream_chun
         return;
     }
     deliver(receiver, chunk->record);
-    CHECK(bale_stream_receiver_get_status(receiver).awaiting_chunk);
+    CHECK(bale_stream_receiver_get_progress(receiver).awaiting_chunk);
     size_t size = join_chunk(&chunk->chunk, message, sizeof(message));
     OK(bale_stream_receiver_accept_chunk(receiver, message, size, &failure));
 }
@@ -224,7 +224,7 @@ static void stream_round_trip(const uint8_t* big) {
     bale_bytes record;
     bale_stream_chunk chunk;
 
-    OK(bale_stream_writer_create(&options, &writer, &failure));
+    OK(bale_stream_writer_open(&options, &writer, &failure));
     OK(bale_stream_receiver_open("streamed", NULL, &receiver, &failure));
     OK(bale_stream_writer_start(writer, &record, &failure));
     deliver(receiver, record);
@@ -248,7 +248,7 @@ static void stream_round_trip(const uint8_t* big) {
     OK(bale_stream_writer_finish(writer, &record, &failure));
     deliver(receiver, record);
 
-    bale_stream_status status = bale_stream_receiver_get_status(receiver);
+    bale_stream_progress status = bale_stream_receiver_get_progress(receiver);
     CHECK(status.finished);
     CHECK(status.announced.bytes == big_size);
     CHECK(status.written.extracted == 1);
@@ -289,20 +289,23 @@ static void packs(void) {
     bale_input input = {"tree", NULL};
     bale_pack* pack = NULL;
 
-    OK(bale_pack_zip(&input, 1, "tree.zip", NULL, &pack, &failure));
+    OK(bale_pack_zip_start(&input, 1, "tree.zip", NULL, &pack, &failure));
     OK(finish_pack(pack));
     CHECK(bale_pack_get_progress(pack).total_files == 2);
     CHECK(bale_pack_get_progress(pack).output_bytes > big_size / 2);
     bale_pack_destroy(pack);
-    CHECK(bale_pack_zip(&input, 1, "tree.zip", NULL, &pack, &failure) == BALE_ERROR_ALREADY_EXISTS);
+    CHECK(
+        bale_pack_zip_start(&input, 1, "tree.zip", NULL, &pack, &failure) ==
+        BALE_ERROR_ALREADY_EXISTS
+    );
 
     uint64_t sunk = 0;
-    OK(bale_pack_cpio(&input, 1, BALE_PACK_GZIP, count_bytes, &sunk, NULL, &pack, &failure));
+    OK(bale_pack_cpio_start(&input, 1, BALE_PACK_GZIP, count_bytes, &sunk, NULL, &pack, &failure));
     OK(finish_pack(pack));
     CHECK(sunk == bale_pack_get_progress(pack).output_bytes);
     bale_pack_destroy(pack);
 
-    OK(bale_pack_cpio(&input, 1, BALE_PACK_DVZIP, refuse, NULL, NULL, &pack, &failure));
+    OK(bale_pack_cpio_start(&input, 1, BALE_PACK_DVZIP, refuse, NULL, NULL, &pack, &failure));
     CHECK(finish_pack(pack) == BALE_ERROR_ABORTED);
     CHECK(failure.status == BALE_ERROR_ABORTED);
     CHECK(failure.system_code == 42);
@@ -357,7 +360,7 @@ static void peer_receives(const uint8_t* big) {
     OK(bale_zip_open("tree.zip", NULL, &zip, &failure));
     CHECK(bale_zip_get_totals(zip).files == 2);
     CHECK(bale_zip_get_totals(zip).bytes == big_size + 6);
-    CHECK(bale_zip_extract_step(zip, &done, &failure) == BALE_ERROR_TRUNCATED);
+    CHECK(bale_zip_extract_step(zip, &done, &failure) == BALE_ERROR_INVALID_ARGUMENT);
     OK(bale_zip_extract_start(zip, "unzipped", NULL, &failure));
     while (!done) {
         OK(bale_zip_extract_step(zip, &done, &failure));
@@ -370,7 +373,9 @@ static void peer_receives(const uint8_t* big) {
     bale_pack* pack = NULL;
     bale_input input = {"tree", "tree"};
     OK(bale_upload_open("uploaded", NULL, &upload, &failure));
-    OK(bale_pack_cpio(&input, 1, BALE_PACK_DVZIP, push_upload, upload, NULL, &pack, &failure));
+    OK(
+        bale_pack_cpio_start(&input, 1, BALE_PACK_DVZIP, push_upload, upload, NULL, &pack, &failure)
+    );
     OK(finish_pack(pack));
     OK(bale_upload_finish(upload, &failure));
     bale_pack_destroy(pack);
@@ -388,7 +393,14 @@ static void peer_receives(const uint8_t* big) {
     OK(bale_destination_begin(destination, &entry, &failure));
     OK(bale_destination_write(destination, big, 100, &failure));
     OK(bale_destination_commit(destination, &failure));
-    CHECK(bale_destination_begin(destination, &entry, &failure) == BALE_ERROR_ALREADY_EXISTS);
+    OK(bale_destination_begin(destination, &entry, &failure));
+    OK(bale_destination_write(destination, big, 100, &failure));
+    OK(bale_destination_commit(destination, &failure));
+    CHECK(bale_destination_get_progress(destination).unchanged == 1);
+    OK(bale_destination_begin(destination, &entry, &failure));
+    OK(bale_destination_write(destination, big, 99, &failure));
+    CHECK(bale_destination_commit(destination, &failure) == BALE_ERROR_ALREADY_EXISTS);
+    OK(bale_destination_abort(destination, &failure));
     entry.path = "dir/dropped";
     OK(bale_destination_begin(destination, &entry, &failure));
     OK(bale_destination_write(destination, big, 100, &failure));

@@ -73,7 +73,6 @@ bale_status guardHandle(Handle* handle, bale_error* out, Body&& body) noexcept {
     return {
         progress.extracted,
         progress.skipped,
-        progress.filtered,
         progress.unchanged,
         progress.bytes,
     };

@@ -108,6 +108,14 @@ Result<bool> SourceWalk::follow(SourceEntry& entry) {
     if (!status) {
         return tl::unexpected<Error>(status.error());
     }
+    // WORKAROUND: MinGW's canonical does not resolve symlinks.
+    if (status->kind != WalkKind::Regular) {
+        list_.skipped.push_back(
+            SkippedPath{.path = entry.path, .reason = "symlink does not point at a packed file"}
+        );
+        return false;
+    }
+
     entry.kind = EntryKind::Regular;
     entry.source = std::move(*target);
     entry.target.clear();

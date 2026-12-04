@@ -73,7 +73,7 @@ bale_status bale_manifest_open(
     });
 }
 
-bale_totals bale_manifest_totals(const bale_manifest* manifest) {
+bale_totals bale_manifest_get_totals(const bale_manifest* manifest) {
     return manifest == nullptr ? bale_totals{} : manifest->totals;
 }
 

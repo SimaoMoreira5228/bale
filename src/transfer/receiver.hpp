@@ -81,7 +81,6 @@ class Receiver {
 
     [[nodiscard]] Result<void> checkUsable() const;
     [[nodiscard]] Result<bool> advanceCommit();
-    [[nodiscard]] Result<bool> compareExisting(const ManifestEntry& entry);
     [[nodiscard]] Result<void> writeChunk(const ChunkKey& key);
 
     Manifest manifest_;

@@ -104,7 +104,7 @@ Result<void> CpioReceive::State::beginEntry(const cpio::Header& header) {
         if (header.variant != cpio::Variant::Odc && header.nlink > 1) {
             return fail(ErrorKind::Unsupported, "hard links in a streamed newc archive");
         }
-        return writer.begin(entry);
+        return writer.begin(entry, header.size);
     case cpio::EntryKind::Directory:
         entry.kind = EntryKind::Directory;
         return writer.begin(entry);

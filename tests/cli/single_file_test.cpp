@@ -23,7 +23,7 @@ nameFor(std::string_view archive, const std::vector<std::byte>& bytes, Compressi
     REQUIRE(stream);
 
     std::string out;
-    auto path = cli::singleFileName(archive, *stream, out);
+    auto path = cli::singleFileName(archive, *stream, true, out);
     REQUIRE(path);
     CHECK(path->depth == 1);
     return std::string(path->path);

@@ -1123,7 +1123,7 @@ ExitCode listSingleFile(std::string_view argument, OpenedArchive archive, Listin
     }
 
     std::string normalized;
-    auto path = singleFileName(argument, *stream, normalized);
+    auto path = singleFileName(argument, *stream, hostWindowsNames, normalized);
     if (!path) {
         return reportFailure(argument, path.error());
     }
@@ -1228,9 +1228,13 @@ Result<tar::Source> openTarSource(File file, Compression compression) {
     return tar::Source(std::move(*stream));
 }
 
-Result<ArchivePath>
-singleFileName(std::string_view archive, const CompressedStream& stream, std::string& out) {
-    PathPolicy policy;
+Result<ArchivePath> singleFileName(
+    std::string_view archive,
+    const CompressedStream& stream,
+    bool windowsNames,
+    std::string& out
+) {
+    PathPolicy policy{.windowsSafe = windowsNames};
     Limits limits;
     const auto* header = stream.gzipHeader();
     if (header != nullptr && !header->name.empty()) {

@@ -75,7 +75,7 @@ emitRecord(bale_stream_writer* writer, bale_bytes* record, bale_error* error, Em
 
 }
 
-bale_status bale_stream_writer_create(
+bale_status bale_stream_writer_open(
     const bale_transfer_options* options,
     bale_stream_writer** writer,
     bale_error* error
@@ -239,7 +239,7 @@ bale_status bale_stream_receiver_accept_chunk(
     });
 }
 
-bale_stream_status bale_stream_receiver_get_status(const bale_stream_receiver* receiver) {
+bale_stream_progress bale_stream_receiver_get_progress(const bale_stream_receiver* receiver) {
     if (receiver == nullptr) {
         return {};
     }

@@ -167,11 +167,13 @@ Result<void> checkWindowsName(std::string_view component) {
     return {};
 }
 
-[[nodiscard]] constexpr bool hasDrivePrefix(std::string_view text) {
-    return text.size() >= 2 && isAsciiAlpha(text[0]) && text[1] == ':';
+// SECURITY: "C:name" is drive-relative on Windows only; elsewhere it is an ordinary file name.
+[[nodiscard]] constexpr bool hasDrivePrefix(std::string_view text, bool windowsSafe) {
+    return text.size() >= 2 && isAsciiAlpha(text[0]) && text[1] == ':' &&
+        (windowsSafe || text.size() == 2 || isSlashLike(text[2]));
 }
 
-Result<void> checkPrefix(std::string_view text) {
+Result<void> checkPrefix(std::string_view text, bool windowsSafe) {
     if (isSlashLike(text[0])) {
         if (text.size() > 1 && isSlashLike(text[1])) {
             return fail(ErrorKind::UnsafePath, "UNC or device path");
@@ -179,7 +181,7 @@ Result<void> checkPrefix(std::string_view text) {
         return fail(ErrorKind::UnsafePath, "absolute path");
     }
 
-    if (hasDrivePrefix(text)) {
+    if (hasDrivePrefix(text, windowsSafe)) {
         return fail(ErrorKind::UnsafePath, "drive-letter prefix in path");
     }
     return {};
@@ -231,7 +233,7 @@ Result<void> appendComponent(
         }
     }
 
-    if (out.empty() && hasDrivePrefix(component)) {
+    if (out.empty() && hasDrivePrefix(component, policy.windowsSafe)) {
         return fail(ErrorKind::UnsafePath, "drive-letter prefix in path");
     }
 
@@ -268,7 +270,7 @@ Result<ArchivePath> normalizeArchivePath(
         return fail(ErrorKind::UnsafePath, "NUL byte in path");
     }
 
-    auto prefix = checkPrefix(text);
+    auto prefix = checkPrefix(text, policy.windowsSafe);
     if (!prefix) {
         return tl::unexpected<Error>(prefix.error());
     }
