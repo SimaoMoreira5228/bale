@@ -18,6 +18,7 @@ set(bale_fuzz_targets
     fuzz_rpm
     fuzz_native_archive
     fuzz_native_records
+    fuzz_parity_archive
     fuzz_parity_record
     fuzz_parity_repair
     fuzz_sevenzip

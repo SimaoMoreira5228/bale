@@ -118,7 +118,7 @@ A signature covers one generation, so a new generation needs a new signature. `i
 
 Each generation gets its own stripes, so appending never rewrites older parity. `bale info` shows the layout, and `bale repair <archive>` fixes damage in place and then checks the archive like `test` does. Older binaries refuse these archives outright.
 
-Parity can rebuild up to `m` bad shards per stripe, including lost index, commit and keyslot bytes. It can't fix a flipped bit that still passes its checksum. If a stripe has more than `m` bad shards you get exit 5, and the reader falls back to the newest generation that's fully intact. Repairs are checked in memory before anything is written, and a refusal leaves the file untouched, so running `repair` again later is always safe.
+Parity can rebuild up to `m` bad shards per stripe. That includes damaged index, manifest, commit and keyslot records, and damaged parity records, in plain and encrypted archives. It can't fix a flipped bit that still passes its checksum. If a stripe has more than `m` bad shards you get exit 5, and the reader falls back to the newest generation that's fully intact. Repairs are checked in memory before anything is written, and a refusal leaves the file untouched, so running `repair` again later is always safe.
 
 ## Exit codes
 

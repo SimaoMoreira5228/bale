@@ -61,13 +61,21 @@ Result<void> GenerationRepairer::buildMap() {
             );
             continue;
         }
-        if (record.type == RecordType::Extension && record.hasExtensionKind &&
-            record.extensionKind == keyslotExtensionKind) {
+        bool keyslotCandidate = record.hasExtensionKind
+            ? record.extensionKind == keyslotExtensionKind
+            : record.offset < footer_.commitOffset;
+        if (record.type == RecordType::Extension && keyslotCandidate) {
             auto payload = payloadExtent(record.offset, record.length);
             if (!payload) {
                 return tl::unexpected<Error>(payload.error());
             }
-            keyslots_.push_back(*payload);
+            keyslots_.push_back(
+                MetaSpan{
+                    .payload = *payload,
+                    .recordOffset = record.offset,
+                    .recordLength = record.length,
+                }
+            );
         }
     }
     if (encrypted_ && keys_ == nullptr) {
@@ -95,13 +103,6 @@ void GenerationRepairer::mapCommitSpan() {
     }
     auto size = recordSize(header->payloadLength);
     if (!size || *size != footer_.commitLength) {
-        return;
-    }
-    std::vector<std::byte> bytes(static_cast<std::size_t>(*size));
-    if (!file_.readExactAt(footer_.commitOffset, bytes)) {
-        return;
-    }
-    if (!decodeRecord(bytes, limits, footer_.commitOffset)) {
         return;
     }
     auto payload = payloadExtent(footer_.commitOffset, footer_.commitLength);
@@ -261,8 +262,12 @@ Result<void> GenerationRepairer::adoptOverlay(const Commit& commit) {
                         RecordType type,
                         std::vector<std::byte>& bytes) -> Result<Record> {
         bytes.resize(static_cast<std::size_t>(reference.length));
-        if (auto read = file_.readExactAt(reference.offset, bytes); !read) {
+        auto read = readThrough(reference.offset, bytes);
+        if (!read) {
             return tl::unexpected<Error>(read.error());
+        }
+        if (!*read) {
+            return fail(ErrorKind::Integrity, "metadata record unreadable");
         }
         auto record = decodeRecord(bytes, metaLimits, reference.offset);
         if (!record || record->header.type != type) {
@@ -357,6 +362,10 @@ Result<void> GenerationRepairer::adoptOverlay(const Commit& commit) {
     commitTrusted_ = true;
     indexEntries_ = std::move(entries);
     manifest_ = std::move(manifest);
+    plainKeys_.clear();
+    for (std::size_t position = 0; position < manifest_.objectIds.size(); ++position) {
+        plainKeys_.emplace(manifest_.objectIds[position], manifest_.chunks[position]);
+    }
     index_ = MetaSpan{
         .payload = *indexPayloadExtent,
         .recordOffset = commit.index.offset,
@@ -384,6 +393,10 @@ Result<void> GenerationRepairer::overlayDataSpans() {
     std::vector<DataSpan> overlaid;
     overlaid.reserve(indexEntries_.size());
     for (const auto& entry : indexEntries_) {
+        auto entryEnd = checkedAdd(entry.recordOffset, entry.recordLength);
+        if (entryEnd && *entryEnd <= genStart_) {
+            continue;
+        }
         if (entry.recordOffset < genStart_ ||
             !fitsWithin(entry.recordOffset, entry.recordLength, footer_.commitOffset)) {
             return fail(ErrorKind::Integrity, "index record outside its generation");
@@ -448,6 +461,9 @@ Result<void> GenerationRepairer::adoptRecoveredCommit() {
     }
     std::span<const std::byte> payload =
         std::span(bytes).subspan(recordPrefixSize, static_cast<std::size_t>(commitPayload.length));
+    if (Blake3::of(HashDomain::Commit, payload) != footer_.commitDigest) {
+        return fail(ErrorKind::Integrity, "recovered commit fails its digest");
+    }
     if (!encrypted_) {
         auto commit = decodeCommit(payload, commitPayload.offset);
         if (!commit || commit->generation != footer_.generation) {
@@ -484,6 +500,48 @@ Result<void> GenerationRepairer::adoptRecoveredCommit() {
     return fail(ErrorKind::Integrity, "no key authenticates the recovered commit");
 }
 
+std::optional<GenerationRepairer::ScannedMetadata> GenerationRepairer::scanMetadata() const {
+    if (scan_.truncated || !commitSpan_) {
+        return std::nullopt;
+    }
+    std::optional<MetaSpan> index;
+    std::optional<MetaSpan> manifest;
+    for (const auto& record : scan_.records) {
+        if (record.type != RecordType::Index && record.type != RecordType::Manifest) {
+            continue;
+        }
+        auto payload = payloadExtent(record.offset, record.length);
+        if (!payload) {
+            return std::nullopt;
+        }
+        std::optional<MetaSpan>& slot = record.type == RecordType::Index ? index : manifest;
+        if (slot) {
+            return std::nullopt;
+        }
+        slot = MetaSpan{
+            .payload = *payload,
+            .recordOffset = record.offset,
+            .recordLength = record.length,
+        };
+    }
+    if (!index || !manifest) {
+        return std::nullopt;
+    }
+    return ScannedMetadata{.index = *index, .manifest = *manifest};
+}
+
+void GenerationRepairer::appendMetaSegment(const MetaSpan& span, RecordType kind) {
+    segments_.push_back(
+        Segment{
+            .fileOffset = span.payload.offset,
+            .length = span.payload.length,
+            .kind = kind,
+            .recordOffset = span.recordOffset,
+            .recordLength = span.recordLength,
+        }
+    );
+}
+
 void GenerationRepairer::buildSegments() {
     segments_.clear();
     for (const auto& span : data_) {
@@ -498,52 +556,30 @@ void GenerationRepairer::buildSegments() {
             }
         );
     }
-    // NOTE: without a trusted commit the index, manifest, commit and keyslot
-    // NOTE: stream positions are unknowable, so only the leading data prefix
-    // NOTE: is addressable. The commit file range stays known separately for
-    // NOTE: the recovery pass.
-    if (commitTrusted_) {
-        if (index_) {
-            segments_.push_back(
-                Segment{
-                    .fileOffset = index_->payload.offset,
-                    .length = index_->payload.length,
-                    .kind = RecordType::Index,
-                    .recordOffset = index_->recordOffset,
-                    .recordLength = index_->recordLength,
-                }
-            );
+    // NOTE: a trusted commit names the index and manifest records. Without one the layout comes
+    // NOTE: from the record headers, which survive payload damage, and is only kept when the
+    // NOTE: footer and the parity headers agree on the resulting stream length.
+    if (commitSpan_) {
+        MetaSpan commitRecord = *commitSpan_;
+        if (commitTrusted_ && index_ && manifestSpan_) {
+            MetaSpan indexRecord = *index_;
+            MetaSpan manifestRecord = *manifestSpan_;
+            appendMetaSegment(indexRecord, RecordType::Index);
+            appendMetaSegment(manifestRecord, RecordType::Manifest);
+            appendMetaSegment(commitRecord, RecordType::Commit);
+        } else if (scannedLayout_) {
+            auto found = scanMetadata();
+            if (found) {
+                appendMetaSegment(found->index, RecordType::Index);
+                appendMetaSegment(found->manifest, RecordType::Manifest);
+                appendMetaSegment(commitRecord, RecordType::Commit);
+            }
         }
-        if (manifestSpan_) {
-            segments_.push_back(
-                Segment{
-                    .fileOffset = manifestSpan_->payload.offset,
-                    .length = manifestSpan_->payload.length,
-                    .kind = RecordType::Manifest,
-                    .recordOffset = manifestSpan_->recordOffset,
-                    .recordLength = manifestSpan_->recordLength,
-                }
-            );
-        }
-        if (commitSpan_) {
-            segments_.push_back(
-                Segment{
-                    .fileOffset = commitSpan_->payload.offset,
-                    .length = commitSpan_->payload.length,
-                    .kind = RecordType::Commit,
-                    .recordOffset = commitSpan_->recordOffset,
-                    .recordLength = commitSpan_->recordLength,
-                }
-            );
-        }
+    }
+    bool metadataMapped = segments_.size() > data_.size();
+    if (metadataMapped) {
         for (const auto& keyslot : keyslots_) {
-            segments_.push_back(
-                Segment{
-                    .fileOffset = keyslot.offset,
-                    .length = keyslot.length,
-                    .kind = RecordType::Extension,
-                }
-            );
+            appendMetaSegment(keyslot, RecordType::Extension);
         }
     }
     streamLength_ = 0;
@@ -554,7 +590,8 @@ void GenerationRepairer::buildSegments() {
 }
 
 Result<void> GenerationRepairer::checkTotalLength() {
-    if (!commitTrusted_) {
+    bool provisional = !commitTrusted_ && scannedLayout_;
+    if (!commitTrusted_ && !provisional) {
         return {};
     }
     auto stripes =
@@ -562,16 +599,25 @@ Result<void> GenerationRepairer::checkTotalLength() {
     if (!stripes) {
         return tl::unexpected<Error>(stripes.error());
     }
-    if (*stripes != footer_.parity.stripeCount) {
-        return fail(ErrorKind::Integrity, "stripe stream length disagrees with its footer");
-    }
     std::vector<ParityRef> matching;
     for (const auto& ref : parityRefs_) {
         if (ref.header.streamLength == streamLength_) {
             matching.push_back(ref);
         }
     }
+    bool agrees = *stripes == footer_.parity.stripeCount;
+    if (provisional && (!agrees || matching.empty())) {
+        scannedLayout_ = false;
+        buildSegments();
+        return {};
+    }
+    if (!agrees) {
+        return fail(ErrorKind::Integrity, "stripe stream length disagrees with its footer");
+    }
     parityRefs_ = std::move(matching);
+    if (provisional) {
+        scannedSegments_ = segments_;
+    }
     return {};
 }
 

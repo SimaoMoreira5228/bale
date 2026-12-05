@@ -80,6 +80,8 @@ add_executable(bale_tests
     ../src/parity/reed_solomon_test.cpp
     ../src/archive/parity/parity_adversarial_test.cpp
     ../src/archive/parity/parity_repair_test.cpp
+    ../src/archive/parity/parity_recovery_test.cpp
+    ../src/archive/parity/parity_metadata_test.cpp
     ../src/archive/parity/parity_roundtrip_test.cpp
     ../src/archive/parity/parity_wire_test.cpp
     reference/reference_test.cpp

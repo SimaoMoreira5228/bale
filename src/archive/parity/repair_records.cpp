@@ -199,26 +199,32 @@ Result<void> GenerationRepairer::verifyDataPayload(
         }
         return {};
     }
-    auto extent = decodeEncryptedExtent(payload, payloadOffset);
-    if (!extent) {
-        return tl::unexpected<Error>(extent.error());
-    }
     if (keys_ == nullptr) {
         return fail(ErrorKind::PasswordRequired, "encrypted repair needs keys");
     }
-    if (extent->plain.length > maxChunkSize) {
-        return fail(ErrorKind::LimitExceeded, "chunk exceeds the supported size");
-    }
-    if (payload.size() < encryptedDataHeaderSize) {
+    if (payload.size() < encryptedDataHeaderSize + crypto::tagSize) {
         return fail(ErrorKind::Integrity, "encrypted record too short");
     }
+    ObjectId object{};
+    std::ranges::copy(payload.first(object.size()), object.begin());
     std::uint64_t recordEpoch = loadLe<std::uint64_t>(payload.data() + 32);
     if (commitTrusted_ && recordEpoch != commit_.epoch) {
         return fail(ErrorKind::Integrity, "repaired record epoch disagrees with the commit");
     }
+    const ChunkKey* plain = nullptr;
+    if (commitTrusted_) {
+        auto known = plainKeys_.find(object);
+        if (known == plainKeys_.end()) {
+            return fail(ErrorKind::Integrity, "repaired record is not in the manifest");
+        }
+        plain = &known->second;
+        if (plain->length > maxChunkSize) {
+            return fail(ErrorKind::LimitExceeded, "chunk exceeds the supported size");
+        }
+    }
     for (const auto& [epoch, key] : keys_->byEpoch) {
         std::span<const std::byte, 16> id(keys_->archiveId.data(), 16);
-        auto aad = dataAad(id, extent->object, codec, epoch);
+        auto aad = dataAad(id, object, codec, epoch);
         std::span<const std::byte> nonce = payload.subspan(40, crypto::nonceSize);
         std::span<const std::byte> boxed = payload.subspan(encryptedDataHeaderSize);
         auto opened = crypto::open(key.bytes(), nonce, boxed, aad);
@@ -228,7 +234,11 @@ Result<void> GenerationRepairer::verifyDataPayload(
             }
             continue;
         }
-        std::vector<std::byte> decoded(static_cast<std::size_t>(extent->plain.length));
+        if (plain == nullptr) {
+            wipeBuffer(*opened);
+            return {};
+        }
+        std::vector<std::byte> decoded(static_cast<std::size_t>(plain->length));
         Result<void> decodedOk;
         if (codec == CodecId::Raw) {
             if (opened->size() != decoded.size()) {
@@ -242,14 +252,10 @@ Result<void> GenerationRepairer::verifyDataPayload(
         }
         wipeBuffer(*opened);
         if (!decodedOk) {
-            if (decodedOk.error().kind == ErrorKind::Integrity) {
-                wipeBuffer(decoded);
-                continue;
-            }
             wipeBuffer(decoded);
             return tl::unexpected<Error>(decodedOk.error());
         }
-        bool matches = chunkKeyOf(decoded).digest == extent->plain.digest;
+        bool matches = chunkKeyOf(decoded).digest == plain->digest;
         wipeBuffer(decoded);
         if (!matches) {
             return fail(ErrorKind::Integrity, "repaired chunk fails its content hash");

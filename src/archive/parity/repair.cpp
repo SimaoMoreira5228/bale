@@ -120,6 +120,21 @@ findGenerationStart(File& file, const Footer& footer, std::uint64_t footerOffset
     return fail(ErrorKind::Integrity, "previous generation footer not found", footerOffset);
 }
 
+bool sameLayout(const std::vector<Segment>& left, const std::vector<Segment>& right) {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        bool same = left[index].fileOffset == right[index].fileOffset &&
+            left[index].length == right[index].length && left[index].kind == right[index].kind &&
+            left[index].recordOffset == right[index].recordOffset;
+        if (!same) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }
 
 Result<GenerationRepair> GenerationRepairer::run() {
@@ -136,8 +151,14 @@ Result<GenerationRepair> GenerationRepairer::run() {
     if (auto mapped = buildMap(); !mapped) {
         return note(mapped.error());
     }
+    scannedLayout_ = !commitTrusted_ && commitSpan_.has_value();
     for (int pass = 0; pass < 2; ++pass) {
         buildSegments();
+        if (pass == 1 && !scannedSegments_.empty() && !sameLayout(scannedSegments_, segments_)) {
+            report_.note = "recovered commit disagrees with the scanned stream layout";
+            stopped_ = true;
+            break;
+        }
         if (auto checked = checkTotalLength(); !checked) {
             return note(checked.error());
         }
@@ -153,6 +174,10 @@ Result<GenerationRepair> GenerationRepairer::run() {
         if (!commitTrusted_) {
             break;
         }
+    }
+    if (!stopped_ && !commitTrusted_ && !scannedSegments_.empty() && !journal_.empty()) {
+        report_.note = "repaired metadata could not be authenticated";
+        stopped_ = true;
     }
     if (!stopped_) {
         if (auto applied = applyJournal(); !applied) {
@@ -236,6 +261,8 @@ Result<void> GenerationRepairer::applyJournal() {
         }
         report_.repaired = true;
     }
+    report_.repairedBytes = stagedBytes_;
+    report_.repairedRecords = stagedRecords_;
     journal_.clear();
     journalBytes_ = 0;
     return {};

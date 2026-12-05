@@ -71,17 +71,15 @@ scanGeneration(File& file, std::uint64_t start, std::uint64_t end, std::uint64_t
                 return tl::unexpected<Error>(read.error());
             }
             auto decoded = decodeRecord(recordBytes, limits, position);
-            if (!decoded) {
-                scan.truncated = true;
-                break;
+            if (decoded) {
+                auto kind = peekExtensionKind(decoded->payload, position + recordPrefixSize);
+                if (!kind) {
+                    scan.truncated = true;
+                    break;
+                }
+                record.extensionKind = *kind;
+                record.hasExtensionKind = true;
             }
-            auto kind = peekExtensionKind(decoded->payload, position + recordPrefixSize);
-            if (!kind) {
-                scan.truncated = true;
-                break;
-            }
-            record.extensionKind = *kind;
-            record.hasExtensionKind = true;
         }
         scan.records.push_back(record);
         position += *size;

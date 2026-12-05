@@ -13,8 +13,10 @@
 
 #include <sodium/utils.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -89,6 +91,13 @@ class GenerationRepairer {
         std::vector<std::byte> bytes;
     };
 
+    struct ScannedMetadata {
+        MetaSpan index;
+        MetaSpan manifest;
+    };
+
+    [[nodiscard]] std::optional<ScannedMetadata> scanMetadata() const;
+    void appendMetaSegment(const MetaSpan& span, RecordType kind);
     Result<GenerationRepair> note(const Error& error);
     Result<void> stop(const Error& error);
     Result<void> journalWrite(std::uint64_t offset, std::span<const std::byte> bytes);
@@ -131,9 +140,11 @@ class GenerationRepairer {
         std::span<const std::uint32_t> missing
     );
     Result<bool> scatterShard(std::uint64_t shardOffset, std::span<const std::byte> shard);
-    Result<void>
-    rebuildOrphan(std::uint64_t stripe, std::uint32_t shardIndex, std::span<const std::byte> shard);
-    Result<bool> fillTable(ParityHeader& header);
+    Result<void> rebuildOrphan(
+        std::uint64_t stripe,
+        std::uint32_t shardIndex,
+        const std::vector<std::vector<std::byte>>& shards
+    );
 
     Result<void> fixTouchedRecords();
     Result<void> fixPrefixCrc(
@@ -181,7 +192,7 @@ class GenerationRepairer {
     std::optional<MetaSpan> index_;
     std::optional<MetaSpan> manifestSpan_;
     std::optional<MetaSpan> commitSpan_;
-    std::vector<Extent> keyslots_;
+    std::vector<MetaSpan> keyslots_;
     std::vector<ParityRef> parityRefs_;
     std::set<std::uint64_t> orphans_;
     std::vector<Segment> segments_;
@@ -189,10 +200,13 @@ class GenerationRepairer {
     std::uint64_t stripeBytes_ = 0;
     std::uint64_t mappedPrefix_ = 0;
     bool commitTrusted_ = false;
+    bool scannedLayout_ = false;
+    std::vector<Segment> scannedSegments_;
     bool stopped_ = false;
     Commit commit_;
     std::vector<IndexEntry> indexEntries_;
     Manifest manifest_;
+    std::map<std::array<std::byte, 32>, ChunkKey> plainKeys_;
     std::vector<std::byte> indexBytes_;
     std::vector<std::byte> manifestBytes_;
     std::set<std::uint64_t> touchedRecords_;
@@ -201,6 +215,8 @@ class GenerationRepairer {
     std::optional<std::uint64_t> cachedSize_;
     std::vector<JournalOp> journal_;
     std::uint64_t journalBytes_ = 0;
+    std::uint64_t stagedBytes_ = 0;
+    std::uint64_t stagedRecords_ = 0;
 };
 
 }

@@ -33,6 +33,52 @@ Result<void> GenerationRepairer::repairStripes() {
     std::vector<std::byte> recordBuffer;
     ChunkDecoder decoder;
     std::uint64_t processed = 0;
+    std::vector<std::uint64_t> deferred;
+
+    enum class StripeResult : std::uint8_t {
+        Settled,
+        Deferred,
+        Refused,
+    };
+
+    auto settle = [&](std::uint64_t stripe,
+                      std::uint64_t stripeStart,
+                      bool canDefer) -> Result<StripeResult> {
+        auto gated = gateStripe(stripe, stripeStart, shards, missing, recordBuffer);
+        if (!gated) {
+            return tl::unexpected<Error>(gated.error());
+        }
+        if (missing.empty()) {
+            return StripeResult::Settled;
+        }
+        if (missing.size() > descriptor.parityShards) {
+            bool hasTable = std::ranges::any_of(parityRefs_, [stripe](const ParityRef& ref) {
+                return ref.header.stripeIndex == stripe;
+            });
+            if (canDefer && !hasTable) {
+                return StripeResult::Deferred;
+            }
+            return StripeResult::Refused;
+        }
+        for (std::uint32_t shard : missing) {
+            std::ranges::fill(shards[shard], std::byte{0});
+        }
+        if (auto repaired = coder->repair(shardViews, missing, scratch); !repaired) {
+            return tl::unexpected<Error>(repaired.error());
+        }
+        if (auto verified = verifyStripe(stripe, shards, missing); !verified) {
+            return tl::unexpected<Error>(verified.error());
+        }
+        if (auto written = writeStripe(stripe, stripeStart, shards, missing); !written) {
+            return tl::unexpected<Error>(written.error());
+        }
+        return StripeResult::Settled;
+    };
+
+    auto refuse = [&]() {
+        report_.note = "erasures exceed the parity budget";
+        stopped_ = true;
+    };
 
     for (std::uint64_t stripe = 0; stripe < descriptor.stripeCount; ++stripe) {
         auto stripeStart = checkedMul(stripe, stripeBytes_);
@@ -40,29 +86,20 @@ Result<void> GenerationRepairer::repairStripes() {
             break;
         }
         ++processed;
-        auto gated = gateStripe(stripe, *stripeStart, shards, missing, recordBuffer);
-        if (!gated) {
-            return stop(gated.error());
+        auto settled = settle(stripe, *stripeStart, true);
+        if (!settled) {
+            if (settled.error().kind == ErrorKind::Io) {
+                return tl::unexpected<Error>(settled.error());
+            }
+            return stop(settled.error());
         }
-        if (missing.empty()) {
-            continue;
-        }
-        if (missing.size() > descriptor.parityShards) {
-            report_.note = "erasures exceed the parity budget";
-            stopped_ = true;
+        if (*settled == StripeResult::Refused) {
+            refuse();
             break;
         }
-        for (std::uint32_t shard : missing) {
-            std::ranges::fill(shards[shard], std::byte{0});
-        }
-        if (auto repaired = coder->repair(shardViews, missing, scratch); !repaired) {
-            return stop(repaired.error());
-        }
-        if (auto verified = verifyStripe(stripe, shards, missing); !verified) {
-            return stop(verified.error());
-        }
-        if (auto written = writeStripe(stripe, *stripeStart, shards, missing); !written) {
-            return tl::unexpected<Error>(written.error());
+        if (*settled == StripeResult::Deferred) {
+            deferred.push_back(stripe);
+            continue;
         }
         auto stripeEnd = checkedAdd(*stripeStart, stripeBytes_);
         if (!stripeEnd) {
@@ -73,7 +110,45 @@ Result<void> GenerationRepairer::repairStripes() {
                 }
             );
         }
+        if (!deferred.empty()) {
+            continue;
+        }
         if (auto validated = validateCompletedPayloads(*stripeEnd, decoder, recordBuffer);
+            !validated) {
+            return stop(validated.error());
+        }
+    }
+
+    while (!stopped_ && !deferred.empty()) {
+        std::vector<std::uint64_t> remaining;
+        for (std::uint64_t stripe : deferred) {
+            auto settled = settle(stripe, stripe * stripeBytes_, true);
+            if (!settled) {
+                if (settled.error().kind == ErrorKind::Io) {
+                    return tl::unexpected<Error>(settled.error());
+                }
+                return stop(settled.error());
+            }
+            if (*settled == StripeResult::Refused) {
+                refuse();
+                break;
+            }
+            if (*settled == StripeResult::Deferred) {
+                remaining.push_back(stripe);
+            }
+        }
+        if (stopped_) {
+            break;
+        }
+        if (remaining.size() == deferred.size()) {
+            refuse();
+            break;
+        }
+        deferred = std::move(remaining);
+    }
+    if (!stopped_ && processed != 0) {
+        if (auto validated =
+                validateCompletedPayloads(streamLength_ + stripeBytes_, decoder, recordBuffer);
             !validated) {
             return stop(validated.error());
         }
@@ -334,7 +409,7 @@ Result<void> GenerationRepairer::writeStripe(
             }
         }
         if (found == nullptr) {
-            if (auto orphaned = rebuildOrphan(stripe, shard, shards[shard]); !orphaned) {
+            if (auto orphaned = rebuildOrphan(stripe, shard, shards); !orphaned) {
                 return tl::unexpected<Error>(orphaned.error());
             }
             continue;
@@ -343,12 +418,11 @@ Result<void> GenerationRepairer::writeStripe(
             return tl::unexpected<Error>(staged.error());
         }
         touchedRecords_.insert(found->recordOffset);
-        ++report_.repairedRecords;
+        ++stagedRecords_;
     }
     if (auto fixed = fixTouchedRecords(); !fixed) {
         return tl::unexpected<Error>(fixed.error());
     }
-    report_.repaired = true;
     return {};
 }
 
@@ -385,7 +459,7 @@ GenerationRepairer::scatterShard(std::uint64_t shardOffset, std::span<const std:
             }
             touchedRecords_.insert(segment.recordOffset);
             touchedSegments_.insert(index);
-            report_.repairedBytes += high - low;
+            stagedBytes_ += high - low;
             mapped = true;
         }
         position = *segmentEnd;
@@ -399,7 +473,7 @@ GenerationRepairer::scatterShard(std::uint64_t shardOffset, std::span<const std:
 Result<void> GenerationRepairer::rebuildOrphan(
     std::uint64_t stripe,
     std::uint32_t shardIndex,
-    std::span<const std::byte> shard
+    const std::vector<std::vector<std::byte>>& shards
 ) {
     if (!commitTrusted_) {
         return {};
@@ -437,12 +511,12 @@ Result<void> GenerationRepairer::rebuildOrphan(
     header.shardBytes = descriptor.shardBytes;
     header.stripeCount = descriptor.stripeCount;
     header.streamLength = streamLength_;
-    header.crc.assign(total, 0);
-    if (auto tabled = fillTable(header); !tabled) {
-        return tl::unexpected<Error>(tabled.error());
+    header.crc.reserve(total);
+    for (const auto& stripeShard : shards) {
+        header.crc.push_back(Crc32c::of(stripeShard));
     }
     std::vector<std::byte> payload;
-    if (!encodeParityRecord(header, shard, payload)) {
+    if (!encodeParityRecord(header, shards[shardIndex], payload)) {
         return {};
     }
     if (auto staged = journalWrite(slot + recordPrefixSize, payload); !staged) {
@@ -450,48 +524,8 @@ Result<void> GenerationRepairer::rebuildOrphan(
     }
     touchedRecords_.insert(slot);
     orphans_.erase(slot);
-    ++report_.repairedRecords;
+    ++stagedRecords_;
     return {};
-}
-
-Result<bool> GenerationRepairer::fillTable(ParityHeader& header) {
-    std::uint32_t total = header.dataShards + header.parityShards;
-    std::uint64_t stripeStart = header.stripeIndex * stripeBytes_;
-    for (std::uint32_t shard = 0; shard < total; ++shard) {
-        std::vector<std::byte> bytes(header.shardBytes);
-        if (shard < header.dataShards) {
-            std::uint64_t streamOffset =
-                stripeStart + static_cast<std::uint64_t>(shard) * header.shardBytes;
-            auto shardRead = readStripeShard(streamOffset, bytes);
-            if (!shardRead) {
-                return tl::unexpected<Error>(shardRead.error());
-            }
-            if (!*shardRead) {
-                return false;
-            }
-        } else {
-            bool found = false;
-            for (const auto& ref : parityRefs_) {
-                if (ref.header.stripeIndex == header.stripeIndex &&
-                    ref.header.shardIndex == shard) {
-                    auto refRead = readThrough(ref.payload.offset, bytes);
-                    if (!refRead) {
-                        return tl::unexpected<Error>(refRead.error());
-                    }
-                    if (!*refRead) {
-                        return false;
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                return false;
-            }
-        }
-        header.crc[shard] = Crc32c::of(bytes);
-    }
-    return true;
 }
 
 }
