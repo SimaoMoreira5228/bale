@@ -1,4 +1,4 @@
-#include "archive/encrypted.hpp"
+#include "archive/encryption/encrypted.hpp"
 #include "crypto/crypto.hpp"
 #include "fuzz/memory_file.hpp"
 

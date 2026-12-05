@@ -1,5 +1,5 @@
 #include "fuzz/memory_file.hpp"
-#include "transfer/entry_writer.hpp"
+#include "transfer/receive/entry_writer.hpp"
 
 #include <algorithm>
 #include <cstddef>

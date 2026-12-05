@@ -1,4 +1,4 @@
-#include "archive/chunk.hpp"
+#include "archive/chunking/chunk.hpp"
 #include "codecs/brotli.hpp"
 #include "codecs/decoders.hpp"
 #include "codecs/encoders.hpp"

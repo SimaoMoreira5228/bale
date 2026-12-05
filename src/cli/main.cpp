@@ -1,7 +1,7 @@
-#include "cli/archive_commands.hpp"
-#include "cli/archive_input.hpp"
-#include "cli/formats_command.hpp"
-#include "cli/unlock.hpp"
+#include "cli/archives/commands.hpp"
+#include "cli/archives/input.hpp"
+#include "cli/archives/unlock.hpp"
+#include "cli/commands/formats.hpp"
 
 #include <charconv>
 #include <cstddef>

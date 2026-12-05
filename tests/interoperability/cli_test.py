@@ -32,10 +32,10 @@ EXIT_ALREADY_EXISTS = 10
 BALE = Path(sys.argv[1]).resolve()
 REFERENCE = Path(__file__).resolve().parents[2] / "tools" / "reference" / "bale_reference.py"
 UDF_BRIDGE = (
-    Path(__file__).resolve().parents[2] / "tests" / "formats" / "udf" / "data" / "bridge.udf"
+    Path(__file__).resolve().parents[2] / "src" / "formats" / "udf" / "data" / "bridge.udf"
 )
 UDF_EMPTY = (
-    Path(__file__).resolve().parents[2] / "tests" / "formats" / "udf" / "data" / "empty.udf"
+    Path(__file__).resolve().parents[2] / "src" / "formats" / "udf" / "data" / "empty.udf"
 )
 failures = []
 

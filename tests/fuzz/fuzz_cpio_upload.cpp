@@ -1,5 +1,5 @@
 #include "fuzz/memory_file.hpp"
-#include "transfer/cpio_receive.hpp"
+#include "transfer/receive/cpio_receive.hpp"
 
 #include <algorithm>
 #include <cstddef>

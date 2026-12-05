@@ -1,4 +1,4 @@
-#include "archive/chunk_codec.hpp"
+#include "archive/chunking/codec.hpp"
 #include "base/endian.hpp"
 #include "codecs/brotli.hpp"
 #include "format/record.hpp"

@@ -1,6 +1,6 @@
 #include "capi/boundary.hpp"
 
-#include "transfer/receiver.hpp"
+#include "transfer/receive/receiver.hpp"
 
 #include <algorithm>
 #include <chrono>

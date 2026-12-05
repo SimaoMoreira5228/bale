@@ -134,7 +134,7 @@ def derive_key(context, material):
 
 
 # NOTE: table-driven CRC32C (Castagnoli, reflected, init/xor 0xFFFFFFFF), verified
-# against the bitwise reference in tests/format/envelope_test.cpp.
+# against the bitwise reference in src/format/envelope_test.cpp.
 def _build_crc_table():
     table = []
     for value in range(256):

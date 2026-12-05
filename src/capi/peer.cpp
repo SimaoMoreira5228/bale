@@ -1,8 +1,8 @@
 #include "capi/boundary.hpp"
 
-#include "transfer/cpio_receive.hpp"
-#include "transfer/entry_writer.hpp"
-#include "transfer/zip_receive.hpp"
+#include "transfer/receive/cpio_receive.hpp"
+#include "transfer/receive/entry_writer.hpp"
+#include "transfer/receive/zip_receive.hpp"
 
 #include <utility>
 

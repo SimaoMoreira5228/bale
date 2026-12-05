@@ -6,9 +6,9 @@
 // C++ encoder output and are read back; corrupt fixtures must fail with the
 // same kind and message the Python verifier reports (see manifest.json).
 
-#include "archive/chunk_codec.hpp"
-#include "archive/reader.hpp"
-#include "archive/writer.hpp"
+#include "archive/chunking/codec.hpp"
+#include "archive/reader/reader.hpp"
+#include "archive/writer/writer.hpp"
 
 #include "archive/archive_fixture.hpp"
 #include "io/temp_file.hpp"

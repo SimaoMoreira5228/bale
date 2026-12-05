@@ -1,20 +1,20 @@
 add_library(bale_transfer STATIC
-    chunk_message.cpp
-    chunk_source.cpp
-    chunk_store.cpp
-    cpio_receive.cpp
-    entry_codec.cpp
-    entry_writer.cpp
-    manifest.cpp
-    pack.cpp
-    receiver.cpp
-    seed_scan.cpp
-    source_scan.cpp
-    source_walk.cpp
-    stream.cpp
-    stream_receiver.cpp
-    want.cpp
-    zip_receive.cpp
+    chunks/message.cpp
+    chunks/source.cpp
+    chunks/store.cpp
+    receive/cpio_receive.cpp
+    receive/entry_codec.cpp
+    receive/entry_writer.cpp
+    chunks/manifest.cpp
+    pack/pack.cpp
+    receive/receiver.cpp
+    source/seed_scan.cpp
+    source/scan.cpp
+    source/walk.cpp
+    pack/stream.cpp
+    receive/stream_receiver.cpp
+    chunks/want.cpp
+    receive/zip_receive.cpp
 )
 target_link_libraries(bale_transfer
     PUBLIC

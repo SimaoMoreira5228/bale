@@ -1,8 +1,8 @@
 #include "format/tlv.hpp"
 #include "fuzz/memory_file.hpp"
-#include "transfer/chunk_message.hpp"
-#include "transfer/manifest.hpp"
-#include "transfer/stream.hpp"
+#include "transfer/chunks/manifest.hpp"
+#include "transfer/chunks/message.hpp"
+#include "transfer/pack/stream.hpp"
 
 #include <cstddef>
 #include <cstdint>

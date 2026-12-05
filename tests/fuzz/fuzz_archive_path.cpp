@@ -1,4 +1,4 @@
-#include "archive/manifest.hpp"
+#include "archive/snapshot/manifest.hpp"
 #include "fuzz/memory_file.hpp"
 #include "security/archive_path.hpp"
 #include "security/case_fold.hpp"

@@ -1,8 +1,8 @@
 #include "capi/boundary.hpp"
 
-#include "transfer/chunk_message.hpp"
-#include "transfer/source_scan.hpp"
-#include "transfer/want.hpp"
+#include "transfer/chunks/message.hpp"
+#include "transfer/chunks/want.hpp"
+#include "transfer/source/scan.hpp"
 
 #include <algorithm>
 #include <optional>

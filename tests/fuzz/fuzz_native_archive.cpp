@@ -1,5 +1,5 @@
-#include "archive/commit.hpp"
-#include "archive/reader.hpp"
+#include "archive/reader/reader.hpp"
+#include "archive/snapshot/commit.hpp"
 #include "base/endian.hpp"
 #include "checksum/blake3.hpp"
 #include "checksum/crc.hpp"

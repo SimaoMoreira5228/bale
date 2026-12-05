@@ -1,4 +1,4 @@
-#include "archive/signatures.hpp"
+#include "archive/signatures/signatures.hpp"
 #include "fuzz/memory_file.hpp"
 
 #include <cstddef>

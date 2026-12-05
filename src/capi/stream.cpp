@@ -1,7 +1,7 @@
 #include "capi/boundary.hpp"
 
-#include "transfer/stream.hpp"
-#include "transfer/stream_receiver.hpp"
+#include "transfer/pack/stream.hpp"
+#include "transfer/receive/stream_receiver.hpp"
 
 #include <optional>
 #include <vector>

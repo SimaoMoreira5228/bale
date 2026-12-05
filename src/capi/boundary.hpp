@@ -4,9 +4,9 @@
 #include "base/error.hpp"
 #include "extract/extractor.hpp"
 #include "security/budget.hpp"
-#include "transfer/chunk_source.hpp"
-#include "transfer/entry_writer.hpp"
-#include "transfer/manifest.hpp"
+#include "transfer/chunks/manifest.hpp"
+#include "transfer/chunks/source.hpp"
+#include "transfer/receive/entry_writer.hpp"
 
 #include <cstddef>
 #include <cstdint>

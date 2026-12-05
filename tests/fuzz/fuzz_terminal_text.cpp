@@ -1,4 +1,4 @@
-#include "cli/terminal_text.hpp"
+#include "cli/terminal/terminal_text.hpp"
 #include "fuzz/memory_file.hpp"
 
 #include <cstddef>

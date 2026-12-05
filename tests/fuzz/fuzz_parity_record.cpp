@@ -1,4 +1,4 @@
-#include "archive/parity.hpp"
+#include "archive/parity/parity.hpp"
 
 #include "base/endian.hpp"
 #include "checksum/crc.hpp"

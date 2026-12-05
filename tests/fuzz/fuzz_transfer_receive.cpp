@@ -1,10 +1,10 @@
-#include "archive/chunk.hpp"
+#include "archive/chunking/chunk.hpp"
 #include "base/endian.hpp"
 #include "checksum/crc.hpp"
 #include "fuzz/memory_file.hpp"
 #include "io/temp_file.hpp"
-#include "transfer/receiver.hpp"
-#include "transfer/want.hpp"
+#include "transfer/chunks/want.hpp"
+#include "transfer/receive/receiver.hpp"
 
 #include <algorithm>
 #include <array>

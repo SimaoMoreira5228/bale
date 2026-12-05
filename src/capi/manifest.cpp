@@ -1,6 +1,6 @@
 #include "capi/boundary.hpp"
 
-#include "transfer/manifest.hpp"
+#include "transfer/chunks/manifest.hpp"
 
 #include <memory>
 #include <string>
