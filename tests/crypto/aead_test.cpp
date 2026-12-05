@@ -3,6 +3,7 @@
 #include "crypto/crypto_vectors.hpp"
 
 #include <doctest/doctest.h>
+#include <sodium.h>
 
 #include <array>
 #include <cstddef>
@@ -112,3 +113,12 @@ TEST_CASE("xchacha20-poly1305 round-trips fresh keys with empty inputs") {
     REQUIRE(back.has_value());
     CHECK(back->empty());
 }
+
+#ifdef __x86_64__
+TEST_CASE("libsodium detects the CPU features that select its SIMD back ends") {
+    REQUIRE(sodium_init() >= 0);
+    CHECK(sodium_runtime_has_sse2() == 1);
+    // NOTE: zig cc's __builtin_cpu_supports can answer false on a CPU that has the feature.
+    CHECK((!__builtin_cpu_supports("avx2") || sodium_runtime_has_avx2() == 1));
+}
+#endif

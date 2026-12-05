@@ -421,6 +421,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x86|i[3-6]86)$")
         target_sources(bale_sodium_static PRIVATE
             ${BALE_SODIUM_SOURCE_DIR}/crypto_onetimeauth/poly1305/sse2/poly1305_sse2.c
         )
+        # NOTE: without these CPU detection reports nothing and every SIMD back end stays unused.
+        # HAVE_AVX_ASM is limited to detection; elsewhere it selects assembly that is not built.
+        target_compile_definitions(bale_sodium_static PRIVATE HAVE_CPUID HAVE_AVXINTRIN_H)
+        set_source_files_properties(
+            ${BALE_SODIUM_SOURCE_DIR}/sodium/runtime.c
+            PROPERTIES COMPILE_DEFINITIONS HAVE_AVX_ASM
+        )
         set_source_files_properties(
             ${BALE_SODIUM_SOURCE_DIR}/crypto_stream/chacha20/dolbeau/chacha20_dolbeau-avx2.c
             ${BALE_SODIUM_SOURCE_DIR}/crypto_generichash/blake2b/ref/blake2b-compress-avx2.c
