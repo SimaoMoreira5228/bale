@@ -4,7 +4,9 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const library = buildLibrary(b, target, optimize);
+    const sodium = b.option(bool, "sodium", "Expose the libsodium bale links as module \"sodium\"") orelse false;
+    const prefix = buildLibrary(b, target, optimize);
+    const library = prefix.path(b, "lib/libbale.a");
     const header = b.path("include/bale.h");
     b.addNamedLazyPath("lib", library);
     b.addNamedLazyPath("include", b.path("include"));
@@ -29,7 +31,33 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(check);
     run.setCwd(b.addTempFiles().getDirectory());
     run.has_side_effects = true;
-    b.step("test", "Run the C API round trip").dependOn(&run.step);
+    const test_step = b.step("test", "Run the C API round trip");
+    test_step.dependOn(&run.step);
+
+    if (!sodium) {
+        return;
+    }
+
+    // NOTE: only the parts of libsodium that bale compiles can be called; the headers declare more.
+    const headers = prefix.path(b, "include/bale-sodium");
+    b.addNamedLazyPath("sodium_include", headers);
+
+    const declarations = b.addTranslateC(.{
+        .root_source_file = headers.path(b, "sodium.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    declarations.addIncludePath(headers);
+    const exported = declarations.addModule("sodium");
+    linkBale(exported, library);
+
+    const smoke = b.createModule(.{
+        .root_source_file = b.path("tests/capi/sodium_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    smoke.addImport("sodium", exported);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = smoke })).step);
 }
 
 fn linkBale(module: *std.Build.Module, library: std.Build.LazyPath) void {
@@ -71,5 +99,5 @@ fn buildLibrary(
     // NOTE: CMake tracks the sources itself, so it has to run on every build.
     run.has_side_effects = true;
     run.expectExitCode(0);
-    return prefix.path(b, "lib/libbale.a");
+    return prefix;
 }

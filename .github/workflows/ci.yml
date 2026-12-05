@@ -194,10 +194,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build
 
       - name: Native Debug round trip
-        run: zig build test --summary all
+        run: zig build test -Dsodium=true --summary all
 
       - name: Static musl release round trip
-        run: zig build test -Dtarget=x86_64-linux-musl -Doptimize=fast --summary all
+        run: zig build test -Dsodium=true -Dtarget=x86_64-linux-musl -Doptimize=fast --summary all
 
       - name: Cross-link for Windows and macOS
         run: |

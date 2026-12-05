@@ -92,3 +92,17 @@ install(
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     COMPONENT bale
 )
+
+set(bale_sodium_headers ${CMAKE_INSTALL_INCLUDEDIR}/bale-sodium)
+install(
+    DIRECTORY ${BALE_SODIUM_SOURCE_DIR}/include/
+    DESTINATION ${bale_sodium_headers}
+    COMPONENT bale-sodium
+    FILES_MATCHING PATTERN "*.h"
+    PATTERN "private" EXCLUDE
+)
+install(
+    FILES ${PROJECT_BINARY_DIR}/sodium_include/sodium/version.h
+    DESTINATION ${bale_sodium_headers}/sodium
+    COMPONENT bale-sodium
+)

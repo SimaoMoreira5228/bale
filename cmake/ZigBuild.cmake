@@ -57,4 +57,6 @@ endif()
 
 cmake_host_system_information(RESULT jobs QUERY NUMBER_OF_LOGICAL_CORES)
 run_quietly(${CMAKE_COMMAND} --build ${build_dir} --target bale_bundle --parallel ${jobs})
-run_quietly(${CMAKE_COMMAND} --install ${build_dir} --component bale --prefix ${prefix})
+foreach(component bale bale-sodium)
+    run_quietly(${CMAKE_COMMAND} --install ${build_dir} --component ${component} --prefix ${prefix})
+endforeach()
