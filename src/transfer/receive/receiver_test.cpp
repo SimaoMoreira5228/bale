@@ -169,7 +169,9 @@ TEST_CASE("an interrupted receive resumes, fetches only missing chunks and commi
 
     auto receiver = fixture.receiver(source);
     CHECK(wanted(receiver).size() == chunks - 3);
-    CHECK(receiver.progress().missingBytes == receiver.progress().chunkBytes - 3 * 4096);
+    CHECK(
+        receiver.progress().missingBytes == receiver.progress().chunkBytes - 3 * std::uint64_t{4096}
+    );
 
     send(source, receiver, chunks);
     CHECK(receiver.progress().missingBytes == 0);
@@ -398,7 +400,7 @@ TEST_CASE("a stream is received into the destination and refuses unannounced dat
 TEST_CASE("a source scan advances in bounded steps and matches a blocking open") {
     bale::test::TempPath temp;
     fs::create_directories(temp.path());
-    put(temp.path() / "large", noise(20 * 1024 * 1024));
+    put(temp.path() / "large", noise(std::size_t{20} * 1024 * 1024));
     const std::vector<SourceInput> inputs{{.path = temp.path() / "large", .name = "large"}};
 
     for (auto policy : {archive::ChunkPolicy::Fixed, archive::ChunkPolicy::Cdc}) {

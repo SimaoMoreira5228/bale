@@ -13,11 +13,17 @@
 #include <filesystem>
 #include <new>
 #include <span>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 namespace bale::capi {
+
+// NOTE: Error::what and skip reasons are always string literals, so their data is NUL terminated.
+inline const char* literalText(std::string_view literal) {
+    return literal.data();
+}
 
 bale_status report(bale_error* out, bale_status status, const char* message);
 

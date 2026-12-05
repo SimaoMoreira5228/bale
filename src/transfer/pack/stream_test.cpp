@@ -43,15 +43,17 @@ std::vector<Record> streamOf(const std::string& data, std::size_t piece) {
         while (!rest.empty()) {
             auto chunk = writer->write(rest);
             REQUIRE(chunk);
-            if (*chunk) {
-                keep(**chunk);
+            const auto& produced = *chunk;
+            if (produced) {
+                keep(*produced);
             }
         }
     }
     auto last = writer->flush();
     REQUIRE(last);
-    if (*last) {
-        keep(**last);
+    const auto& finalChunk = *last;
+    if (finalChunk) {
+        keep(*finalChunk);
     }
     CHECK(sent == data);
 

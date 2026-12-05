@@ -19,11 +19,13 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <print>
 #include <set>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -104,7 +106,12 @@ class Conversion {
     }
 
     void skip(std::string_view name, std::string_view reason) {
+        ++skipped_;
         std::println(stderr, "bale: skipped {}: {}", escapeForTerminal(name, escaped_), reason);
+    }
+
+    [[nodiscard]] std::uint64_t skipped() const {
+        return skipped_;
     }
 
     template <typename Stream>
@@ -147,6 +154,7 @@ class Conversion {
     std::string link_;
     std::string text_;
     std::string escaped_;
+    std::uint64_t skipped_ = 0;
 };
 
 Result<void> convertTarEntry(Conversion& conversion, tar::Reader& reader, const tar::Entry& entry) {
@@ -760,9 +768,12 @@ Result<void> convertWim(Conversion& conversion, File file, std::uint32_t imageIn
     return {};
 }
 
+using BaleEntries = std::unordered_map<std::string_view, const archive::ManifestEntry*>;
+
 Result<void> convertBaleEntry(
     Conversion& conversion,
     archive::Reader& reader,
+    const BaleEntries& entries,
     const archive::ManifestEntry& entry
 ) {
     auto path = conversion.path(entry.path);
@@ -785,8 +796,21 @@ Result<void> convertBaleEntry(
         return conversion.output().addSymlink(path->path, entry.target, attributes);
     case archive::EntryKind::HardLink: {
         if (!conversion.output().storesHardLinks()) {
-            conversion.skip(entry.path, "the output format cannot store hard links");
-            return {};
+            auto source = entries.find(entry.target);
+            bool copyable =
+                source != entries.end() && source->second->kind == archive::EntryKind::Regular;
+            if (!copyable) {
+                conversion.skip(entry.path, "hard link target is not a regular file");
+                return {};
+            }
+            const archive::ManifestEntry& original = *source->second;
+            archive::EntryAttributes shared{
+                .mtimeNanoseconds = original.mtimeNanoseconds,
+                .mode = maskedMode(original.mode),
+            };
+            return conversion.copyFile(*path, original.length, shared, [&](auto&& sink) {
+                return reader.streamFile(original, sink);
+            });
         }
         auto target = conversion.linkPath(entry.target);
         if (!target) {
@@ -812,8 +836,16 @@ convertBale(Conversion& conversion, File file, std::optional<std::uint64_t> gene
         }
     }
 
+    BaleEntries entries;
+    if (!conversion.output().storesHardLinks()) {
+        entries.reserve(reader->manifest().entries.size());
+        for (const auto& entry : reader->manifest().entries) {
+            entries.emplace(entry.path, &entry);
+        }
+    }
+
     for (const auto& entry : reader->manifest().entries) {
-        auto converted = convertBaleEntry(conversion, *reader, entry);
+        auto converted = convertBaleEntry(conversion, *reader, entries, entry);
         if (!converted) {
             return converted;
         }
@@ -890,7 +922,12 @@ Result<OutputSummary> convert(OpenedArchive archive, File file, const ConvertOpt
     if (!converted) {
         return tl::unexpected<Error>(converted.error());
     }
-    return output->finish();
+    auto finished = output->finish();
+    if (!finished) {
+        return tl::unexpected<Error>(finished.error());
+    }
+    finished->skipped = conversion.skipped();
+    return finished;
 }
 
 }
@@ -919,14 +956,19 @@ convertArchive(std::string_view input, std::string_view output, const ConvertOpt
 
     std::string escapedInput;
     std::string escapedOutput;
+    std::string skipped;
+    if (summary->skipped != 0) {
+        skipped = std::format(", {} skipped", summary->skipped);
+    }
     std::println(
         streamed ? stderr : stdout,
-        "converted {} to {} ({}): {} entries, {} bytes total",
+        "converted {} to {} ({}): {} entries, {} bytes total{}",
         escapeForTerminal(input, escapedInput),
         escapeForTerminal(output, escapedOutput),
         name(options.format),
         summary->entries,
-        summary->archiveSize
+        summary->archiveSize,
+        skipped
     );
     return ExitCode::Ok;
 }

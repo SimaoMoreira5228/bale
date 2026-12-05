@@ -153,7 +153,7 @@ struct SourceScan::State {
     }
 
     [[nodiscard]] Result<bool> advance();
-    [[nodiscard]] Result<void> list();
+    [[nodiscard]] Result<void> list(SourceWalk& active);
     [[nodiscard]] Result<bool> hash();
     void run(Lane& lane);
     void guardedRun(Lane& lane) noexcept;
@@ -255,8 +255,8 @@ SourceScan::start(std::span<const SourceInput> inputs, const SourceOptions& opti
     return SourceScan(std::move(state));
 }
 
-Result<void> SourceScan::State::list() {
-    auto listed = walk->step();
+Result<void> SourceScan::State::list(SourceWalk& active) {
+    auto listed = active.step();
     if (!listed) {
         return tl::unexpected<Error>(listed.error());
     }
@@ -264,7 +264,7 @@ Result<void> SourceScan::State::list() {
         return {};
     }
 
-    sources = std::move(*walk).take();
+    sources = std::move(active).take();
     walk.reset();
     segments = planSegments(sources.entries, options.chunking);
     for (const auto& segment : segments) {
@@ -322,7 +322,7 @@ Result<bool> SourceScan::State::advance() {
     if (!walk) {
         return hash();
     }
-    auto listed = list();
+    auto listed = list(*walk);
     if (!listed) {
         return tl::unexpected<Error>(listed.error());
     }

@@ -74,14 +74,3 @@ TEST_CASE("Budget enforces entry count, per-entry and total limits at the exact 
     CHECK(budget.entries() == 2);
     CHECK(budget.entryBytes() == 50);
 }
-
-TEST_CASE("Budget flags compression ratios above the warning threshold without overflowing") {
-    const Budget budget(Limits{});
-
-    CHECK_FALSE(budget.compressionRatioExceeded(1, 1000));
-    CHECK(budget.compressionRatioExceeded(1, 1001));
-    CHECK(budget.compressionRatioExceeded(0, 1));
-    CHECK_FALSE(budget.compressionRatioExceeded(0, 0));
-    CHECK_FALSE(budget.compressionRatioExceeded(max / 999, max));
-    CHECK(budget.compressionRatioExceeded(max / 1000 / 2, max));
-}

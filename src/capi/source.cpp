@@ -136,7 +136,7 @@ bale_skipped bale_source_skipped_at(const bale_source* source, size_t index) {
         return {};
     }
     const auto& skipped = source->source.skipped()[index];
-    return {skipped.path.c_str(), skipped.reason.data()};
+    return {skipped.path.c_str(), literalText(skipped.reason)};
 }
 
 bale_status bale_source_decode_want(

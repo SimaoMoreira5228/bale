@@ -23,20 +23,22 @@ void list(const transfer::Manifest& decoded, bale_manifest& out) {
     for (const auto& entry : decoded.entries()) {
         length += entry.path.size() + entry.target.size() + 2;
     }
-    // NOTE: the entries point into text, which must never reallocate while it is filled.
     out.text.reserve(length);
-    auto keep = [&out](std::string_view value) {
-        const char* start = out.text.data() + out.text.size();
-        out.text.append(value);
+    for (const auto& entry : decoded.entries()) {
+        out.text.append(entry.path);
         out.text.push_back('\0');
-        return start;
-    };
+        out.text.append(entry.target);
+        out.text.push_back('\0');
+    }
 
     out.entries.reserve(decoded.entries().size());
+    std::size_t offset = 0;
     for (const auto& entry : decoded.entries()) {
         bale_manifest_entry& listed = out.entries.emplace_back();
-        listed.entry.path = keep(entry.path);
-        listed.entry.target = keep(entry.target);
+        listed.entry.path = out.text.data() + offset;
+        offset += entry.path.size() + 1;
+        listed.entry.target = out.text.data() + offset;
+        offset += entry.target.size() + 1;
         listed.entry.mtime_nanoseconds = entry.mtimeNanoseconds.value_or(0);
         listed.entry.mode = entry.mode.value_or(0);
         listed.entry.kind = static_cast<std::uint32_t>(entry.kind);

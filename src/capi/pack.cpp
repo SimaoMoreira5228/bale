@@ -116,7 +116,7 @@ bale_status bale_pack_step(bale_pack* pack, bool* done, bale_error* error) {
 }
 
 bale_pack_progress bale_pack_get_progress(const bale_pack* pack) {
-    if (pack == nullptr) {
+    if (pack == nullptr || !pack->pack) {
         return {};
     }
     auto progress = pack->pack->progress();
@@ -131,15 +131,21 @@ bale_pack_progress bale_pack_get_progress(const bale_pack* pack) {
 }
 
 size_t bale_pack_skipped_count(const bale_pack* pack) {
-    return pack == nullptr ? 0 : pack->pack->skipped().size();
+    if (pack == nullptr || !pack->pack) {
+        return 0;
+    }
+    return pack->pack->skipped().size();
 }
 
 bale_skipped bale_pack_skipped_at(const bale_pack* pack, size_t index) {
-    if (index >= bale_pack_skipped_count(pack)) {
+    if (pack == nullptr || !pack->pack) {
         return {};
     }
-    const auto& skipped = pack->pack->skipped()[index];
-    return {skipped.path.c_str(), skipped.reason.data()};
+    const auto& all = pack->pack->skipped();
+    if (index >= all.size()) {
+        return {};
+    }
+    return {all[index].path.c_str(), literalText(all[index].reason)};
 }
 
 void bale_pack_destroy(bale_pack* pack) {

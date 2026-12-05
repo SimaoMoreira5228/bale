@@ -68,10 +68,11 @@ Result<RecordKind> readFields(std::span<const std::byte> record, Fields& fields)
         present |= bit(field.number);
     }
 
-    if (!fields[typeField - 1]) {
+    std::optional<TlvField> typeFieldValue = fields[typeField - 1];
+    if (!typeFieldValue) {
         return fail(ErrorKind::Malformed, "stream record without a type");
     }
-    auto type = decodeTlvUnsigned(*fields[typeField - 1]);
+    auto type = decodeTlvUnsigned(*typeFieldValue);
     if (!type) {
         return tl::unexpected<Error>(type.error());
     }

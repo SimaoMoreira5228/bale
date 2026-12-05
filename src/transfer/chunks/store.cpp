@@ -66,13 +66,17 @@ std::optional<PartialState> stateAt(const std::filesystem::path& path) {
         return std::nullopt;
     }
     auto status = statPath(path);
-    if (!status || status->kind != WalkKind::Regular || !status->mtimeNanoseconds) {
+    if (!status || status->kind != WalkKind::Regular) {
+        return std::nullopt;
+    }
+    std::optional<std::int64_t> modified = status->mtimeNanoseconds;
+    if (!modified) {
         return std::nullopt;
     }
     return PartialState{
         .name = std::move(name),
         .size = status->size,
-        .lastUsedSeconds = *status->mtimeNanoseconds / 1'000'000'000,
+        .lastUsedSeconds = *modified / 1'000'000'000,
     };
 }
 

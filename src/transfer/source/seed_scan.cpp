@@ -49,7 +49,7 @@ Result<bool> SeedScan::step(ChunkStore& store) {
 
         std::uint64_t cost = openCost;
         if (file_) {
-            auto read = readSome(store);
+            auto read = readSome(store, *file_);
             if (!read) {
                 return tl::unexpected<Error>(read.error());
             }
@@ -135,10 +135,10 @@ void SeedScan::start(Result<File> file) {
     cutter_.reset();
 }
 
-Result<std::size_t> SeedScan::readSome(ChunkStore& store) {
+Result<std::size_t> SeedScan::readSome(ChunkStore& store, File& file) {
     auto want = static_cast<std::size_t>(std::min<std::uint64_t>(readSize, left_));
     auto fresh = std::span(buffer_).subspan(held_, want);
-    if (!file_->readExactAt(offset_, fresh)) {
+    if (!file.readExactAt(offset_, fresh)) {
         file_.reset();
         ++progress_.skipped;
         return want;

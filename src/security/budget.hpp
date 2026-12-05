@@ -13,7 +13,6 @@ struct Limits {
     std::uint64_t maxEntryBytes = std::uint64_t{1} << 38;
     std::uint32_t maxPathBytes = 4096;
     std::uint32_t maxDepth = 256;
-    std::uint64_t compressionRatioWarning = 1000;
 };
 
 class Budget {
@@ -73,15 +72,6 @@ class Budget {
         entryBytes_ = *entry;
         totalBytes_ = *total;
         return {};
-    }
-
-    [[nodiscard]] constexpr bool
-    compressionRatioExceeded(std::uint64_t compressed, std::uint64_t decoded) const {
-        auto allowed = checkedMul(compressed, limits_.compressionRatioWarning);
-        if (!allowed) {
-            return false;
-        }
-        return decoded > *allowed;
     }
 
   private:

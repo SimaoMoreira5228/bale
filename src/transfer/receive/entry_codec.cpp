@@ -261,17 +261,17 @@ Result<ChunkingParams> decodeChunking(const TlvField& field) {
 
     ChunkingParams chunking;
     if (fixed) {
-        chunking.chunkSize = *values[chunkSizeField - 1];
+        chunking.chunkSize = values[chunkSizeField - 1].value_or(0);
     } else {
         auto gear = static_cast<std::uint32_t>(archive::CdcAlgorithm::Gear);
-        if (*values[algorithmField - 1] != gear) {
+        if (values[algorithmField - 1].value_or(0) != gear) {
             return fail(ErrorKind::Unsupported, "unknown cdc algorithm", field.offset);
         }
         chunking.policy = archive::ChunkPolicy::Cdc;
         chunking.cdc = archive::CdcParams{
-            .min = *values[minField - 1],
-            .target = *values[targetField - 1],
-            .max = *values[maxField - 1],
+            .min = values[minField - 1].value_or(0),
+            .target = values[targetField - 1].value_or(0),
+            .max = values[maxField - 1].value_or(0),
         };
     }
 

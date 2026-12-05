@@ -409,6 +409,7 @@ Writer::addTree(const std::filesystem::path& root, const std::filesystem::path& 
     while (result) {
         auto next = walker->next();
         if (!next) {
+            failedPath_ = walker->failedPath();
             result = tl::unexpected<Error>(next.error());
             break;
         }
@@ -416,6 +417,9 @@ Writer::addTree(const std::filesystem::path& root, const std::filesystem::path& 
             break;
         }
         result = addWalked(**next);
+        if (!result) {
+            failedPath_ = (*next)->path;
+        }
     }
 
     skipped_.insert(skipped_.end(), walker->skipped().begin(), walker->skipped().end());

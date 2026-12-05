@@ -67,7 +67,7 @@ struct CpioReceive::State {
     }
 
     [[nodiscard]] Result<void> feed(std::span<const std::byte> input);
-    [[nodiscard]] Result<void> decode(std::span<const std::byte> input);
+    [[nodiscard]] Result<void> decode(Decompressor& active, std::span<const std::byte> input);
     [[nodiscard]] Result<void> parse(std::span<const std::byte> input);
     [[nodiscard]] Result<void> beginEntry(const cpio::Header& header);
     [[nodiscard]] Result<void> takeData(std::span<const std::byte> data);
@@ -170,13 +170,13 @@ Result<void> CpioReceive::State::parse(std::span<const std::byte> input) {
     }
 }
 
-Result<void> CpioReceive::State::decode(std::span<const std::byte> input) {
+Result<void> CpioReceive::State::decode(Decompressor& active, std::span<const std::byte> input) {
     while (true) {
         auto chunk = std::visit(
             [&input](auto& decoder) {
                 return decoder.next(input);
             },
-            *decompressor
+            active
         );
         if (!chunk) {
             return tl::unexpected<Error>(chunk.error());
@@ -194,7 +194,7 @@ Result<void> CpioReceive::State::decode(std::span<const std::byte> input) {
 
 Result<void> CpioReceive::State::feed(std::span<const std::byte> input) {
     if (decompressor) {
-        return decode(input);
+        return decode(*decompressor, input);
     }
 
     const std::size_t take = std::min(input.size(), head.size() - headFilled);
@@ -208,13 +208,13 @@ Result<void> CpioReceive::State::feed(std::span<const std::byte> input) {
     if (!chosen) {
         return tl::unexpected<Error>(chosen.error());
     }
-    decompressor.emplace(std::move(*chosen));
+    Decompressor& active = decompressor.emplace(std::move(*chosen));
 
-    auto sniffed = decode(head);
+    auto sniffed = decode(active, head);
     if (!sniffed) {
         return sniffed;
     }
-    return decode(input.subspan(take));
+    return decode(active, input.subspan(take));
 }
 
 Result<void> CpioReceive::State::end() {

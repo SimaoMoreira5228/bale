@@ -70,8 +70,8 @@ struct ZipReceive::State {
         scratch(scratchSize) {
     }
 
-    [[nodiscard]] Result<bool> advance();
-    [[nodiscard]] Result<void> begin();
+    [[nodiscard]] Result<bool> advance(EntryWriter& out);
+    [[nodiscard]] Result<void> begin(EntryWriter& out);
 
     zip::Reader reader;
     zip::Cursor cursor;
@@ -86,7 +86,7 @@ struct ZipReceive::State {
     bool finished = false;
 };
 
-Result<void> ZipReceive::State::begin() {
+Result<void> ZipReceive::State::begin(EntryWriter& out) {
     auto decoded = zip::nameAsUtf8(entry, name);
     if (!decoded) {
         return tl::unexpected<Error>(decoded.error());
@@ -101,7 +101,7 @@ Result<void> ZipReceive::State::begin() {
     };
     if (decoded->ends_with('/')) {
         described.kind = EntryKind::Directory;
-        return writer->begin(described);
+        return out.begin(described);
     }
     if (isZipSymlink(entry)) {
         auto read = readZipLinkTarget(reader, entry, scratch, linkTarget);
@@ -110,15 +110,15 @@ Result<void> ZipReceive::State::begin() {
         }
         described.kind = EntryKind::Symlink;
         described.target = linkTarget;
-        return writer->begin(described);
+        return out.begin(described);
     }
 
-    auto begun = writer->begin(described, entry.uncompressedSize);
+    auto begun = out.begin(described, entry.uncompressedSize);
     if (!begun) {
         return begun;
     }
-    if (!writer->needsData()) {
-        return writer->end();
+    if (!out.needsData()) {
+        return out.end();
     }
 
     auto opened = reader.beginEntry(entry, scratch);
@@ -129,7 +129,7 @@ Result<void> ZipReceive::State::begin() {
     return {};
 }
 
-Result<bool> ZipReceive::State::advance() {
+Result<bool> ZipReceive::State::advance(EntryWriter& out) {
     std::uint64_t budget = stepSize;
     while (budget != 0) {
         if (!stream) {
@@ -138,7 +138,7 @@ Result<bool> ZipReceive::State::advance() {
                 return tl::unexpected<Error>(more.error());
             }
             if (!*more) {
-                auto ended = writer->finish();
+                auto ended = out.finish();
                 if (!ended) {
                     return tl::unexpected<Error>(ended.error());
                 }
@@ -146,7 +146,7 @@ Result<bool> ZipReceive::State::advance() {
                 return true;
             }
 
-            auto begun = begin();
+            auto begun = begin(out);
             if (!begun) {
                 return tl::unexpected<Error>(begun.error());
             }
@@ -160,14 +160,14 @@ Result<bool> ZipReceive::State::advance() {
         }
         if (chunk->empty()) {
             stream.reset();
-            auto committed = writer->end();
+            auto committed = out.end();
             if (!committed) {
                 return tl::unexpected<Error>(committed.error());
             }
             continue;
         }
 
-        auto written = writer->write(*chunk);
+        auto written = out.write(*chunk);
         if (!written) {
             return tl::unexpected<Error>(written.error());
         }
@@ -248,11 +248,12 @@ Result<bool> ZipReceive::step() {
         return true;
     }
 
-    auto advanced = state.advance();
+    EntryWriter& active = *state.writer;
+    auto advanced = state.advance(active);
     if (!advanced) {
         state.failure = advanced.error();
         state.stream.reset();
-        state.writer->abort();
+        active.abort();
     }
     return advanced;
 }

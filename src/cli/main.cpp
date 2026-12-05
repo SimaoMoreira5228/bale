@@ -108,6 +108,9 @@ commands:
       --allow-symlinks        create symlinks whose target stays inside the output
       --portable-names        refuse names Windows cannot hold (always done on Windows)
       --sync                  flush every file to disk before moving it into place
+      --max-total <size>      refuse archives that expand past this many bytes (default 1T)
+      --max-entry <size>      refuse any single file larger than this (default 256G)
+      --max-entries <n>       refuse archives with more entries than this (default 10000000)
       --key-file <path>       recipient secret keys for encrypted archives
       --verify-key <hex>      require a commit signature from this Ed25519 public key (repeatable)
   context add <path>         create <path>.bale from a file or directory
@@ -303,6 +306,45 @@ std::optional<std::uint32_t> parseSize(std::string_view text) {
         return std::nullopt;
     }
     return static_cast<std::uint32_t>(value * multiplier);
+}
+
+std::optional<std::uint64_t> parseByteCount(std::string_view text) {
+    std::uint64_t multiplier = 1;
+    if (!text.empty()) {
+        switch (text.back()) {
+        case 'K':
+        case 'k':
+            multiplier = std::uint64_t{1} << 10;
+            break;
+        case 'M':
+        case 'm':
+            multiplier = std::uint64_t{1} << 20;
+            break;
+        case 'G':
+        case 'g':
+            multiplier = std::uint64_t{1} << 30;
+            break;
+        case 'T':
+        case 't':
+            multiplier = std::uint64_t{1} << 40;
+            break;
+        default:
+            break;
+        }
+        if (multiplier != 1) {
+            text.remove_suffix(1);
+        }
+    }
+
+    std::uint64_t value = 0;
+    auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || text.empty()) {
+        return std::nullopt;
+    }
+    if (value > std::numeric_limits<std::uint64_t>::max() / multiplier) {
+        return std::nullopt;
+    }
+    return value * multiplier;
 }
 
 std::optional<std::uint32_t> parseThreads(std::string_view text) {
@@ -1067,6 +1109,23 @@ int runExtract(std::span<const std::string_view> arguments) {
         }
         if (argument == "--sync") {
             policy.durable = true;
+            continue;
+        }
+        if (argument == "--max-total" || argument == "--max-entry" || argument == "--max-entries") {
+            if (index + 1 == arguments.size()) {
+                return usageError("--max-total, --max-entry and --max-entries need a number");
+            }
+            auto parsed = parseByteCount(arguments[++index]);
+            if (!parsed || *parsed == 0) {
+                return usageError("limits must be positive numbers, sizes take K, M, G or T");
+            }
+            if (argument == "--max-total") {
+                policy.limits.maxTotalBytes = *parsed;
+            } else if (argument == "--max-entry") {
+                policy.limits.maxEntryBytes = *parsed;
+            } else {
+                policy.limits.maxEntries = *parsed;
+            }
             continue;
         }
         if (isOption(argument)) {

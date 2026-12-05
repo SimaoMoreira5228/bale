@@ -19,16 +19,49 @@ enum { big_size = 3 * 1024 * 1024 };
 
 static bale_error failure;
 
+static void put_number(int value) {
+    char digits[16];
+    size_t count = 0;
+    unsigned magnitude = value < 0 ? 0u - (unsigned)value : (unsigned)value;
+    do {
+        digits[count++] = (char)('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (value < 0) {
+        fputc('-', stderr);
+    }
+    while (count != 0) {
+        fputc(digits[--count], stderr);
+    }
+}
+
+static void fail_at(int line, const char* first, const char* second) {
+    fputs("line ", stderr);
+    put_number(line);
+    fputs(": ", stderr);
+    fputs(first, stderr);
+    fputs(second, stderr);
+    fputc('\n', stderr);
+    exit(1);
+}
+
 static void check(bool condition, const char* text, int line) {
     if (!condition) {
-        fprintf(stderr, "line %d: check failed: %s\n", line, text);
-        exit(1);
+        fail_at(line, "check failed: ", text);
     }
 }
 
 static void check_status(bale_status status, const bale_error* error, const char* text, int line) {
     if (status != BALE_OK) {
-        fprintf(stderr, "line %d: %s: status %d: %s\n", line, text, (int)status, error->message);
+        fputs("line ", stderr);
+        put_number(line);
+        fputs(": ", stderr);
+        fputs(text, stderr);
+        fputs(": status ", stderr);
+        put_number((int)status);
+        fputs(": ", stderr);
+        fputs(error->message, stderr);
+        fputc('\n', stderr);
         exit(1);
     }
 }
@@ -67,8 +100,12 @@ static void expect_file(const char* path, const uint8_t* data, size_t size) {
 static size_t join_chunk(const bale_chunk* chunk, uint8_t* message, size_t capacity) {
     size_t size = chunk->header.size + chunk->data.size;
     CHECK(size <= capacity);
-    memcpy(message, chunk->header.data, chunk->header.size);
-    memcpy(message + chunk->header.size, chunk->data.data, chunk->data.size);
+    for (size_t at = 0; at < chunk->header.size; ++at) {
+        message[at] = chunk->header.data[at];
+    }
+    for (size_t at = 0; at < chunk->data.size; ++at) {
+        message[chunk->header.size + at] = chunk->data.data[at];
+    }
     return size;
 }
 

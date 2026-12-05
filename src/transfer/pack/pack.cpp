@@ -241,14 +241,23 @@ class ZipOutput {
             // NOTE: peers chmod each entry as it is extracted, before writing its children.
             written.mode = entry.mode.value_or(0755) | 0700;
         }
+        if (!writer_) {
+            return fail(ErrorKind::Malformed, "zip output already finished");
+        }
         return writer_->add(written);
     }
 
     [[nodiscard]] Result<void> write(std::span<const std::byte> data) {
+        if (!writer_) {
+            return fail(ErrorKind::Malformed, "zip output already finished");
+        }
         return writer_->write(data);
     }
 
     [[nodiscard]] Result<void> finish() {
+        if (!writer_) {
+            return fail(ErrorKind::Malformed, "zip output already finished");
+        }
         auto size = writer_->finish();
         if (!size) {
             return tl::unexpected<Error>(size.error());
@@ -293,7 +302,7 @@ struct Pack::State {
         walk(std::move(listing)), limits(chosen), output(std::move(target)), buffer(readSize) {
     }
 
-    [[nodiscard]] Result<void> list();
+    [[nodiscard]] Result<void> list(SourceWalk& active);
     [[nodiscard]] Result<bool> advance();
     [[nodiscard]] Result<void> begin(const SourceEntry& entry);
     [[nodiscard]] Result<std::uint64_t> copy(const SourceEntry& entry, std::uint64_t budget);
@@ -340,6 +349,9 @@ Result<void> Pack::State::begin(const SourceEntry& entry) {
 }
 
 Result<std::uint64_t> Pack::State::copy(const SourceEntry& entry, std::uint64_t budget) {
+    if (!file) {
+        return fail(ErrorKind::Malformed, "entry data without an open source file");
+    }
     auto want = static_cast<std::size_t>(
         std::min<std::uint64_t>({buffer.size(), entry.size - offset, budget})
     );
@@ -364,19 +376,19 @@ Result<std::uint64_t> Pack::State::copy(const SourceEntry& entry, std::uint64_t 
     return std::uint64_t{want};
 }
 
-Result<void> Pack::State::list() {
-    auto listed = walk->step();
+Result<void> Pack::State::list(SourceWalk& active) {
+    auto listed = active.step();
     if (!listed) {
         return tl::unexpected<Error>(listed.error());
     }
-    totals.totalBytes = walk->bytes();
-    totals.totalFiles = walk->files();
-    totals.totalEntries = walk->entries();
+    totals.totalBytes = active.bytes();
+    totals.totalFiles = active.files();
+    totals.totalEntries = active.entries();
     if (!*listed) {
         return {};
     }
 
-    sources = std::move(*walk).take();
+    sources = std::move(active).take();
     walk.reset();
     totals.listed = true;
     return checkPaths(sources.entries, limits);
@@ -384,7 +396,7 @@ Result<void> Pack::State::list() {
 
 Result<bool> Pack::State::advance() {
     if (walk) {
-        auto listed = list();
+        auto listed = list(*walk);
         if (!listed) {
             return tl::unexpected<Error>(listed.error());
         }

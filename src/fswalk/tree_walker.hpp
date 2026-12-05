@@ -67,6 +67,10 @@ class TreeWalker {
         return skipped_;
     }
 
+    [[nodiscard]] std::string_view failedPath() const {
+        return relative_;
+    }
+
   private:
     struct FileIdentity {
         std::uint64_t device = 0;

@@ -3,7 +3,6 @@
 #include <doctest/doctest.h>
 #include <zlib-ng.h>
 
-#include <random>
 #include <vector>
 
 using namespace bale;
@@ -79,10 +78,11 @@ Bytes encode(const Bytes& input, std::size_t step) {
 }
 
 Bytes noise(std::size_t size) {
-    std::mt19937 random(7);
+    std::uint32_t state = 7;
     Bytes bytes(size);
     for (auto& byte : bytes) {
-        byte = static_cast<std::byte>(random());
+        state = state * 1664525 + 1013904223;
+        byte = static_cast<std::byte>(state >> 24);
     }
     return bytes;
 }

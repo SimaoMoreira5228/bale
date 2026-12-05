@@ -41,8 +41,7 @@ bale_status report(bale_error* out, bale_status status, const char* message) {
 }
 
 bale_status report(bale_error* out, const Error& error) {
-    // NOTE: every Error::what is a string literal, so it is NUL terminated and static.
-    auto status = report(out, statusOf(error.kind), error.what.data());
+    auto status = report(out, statusOf(error.kind), literalText(error.what));
     if (out != nullptr) {
         out->system_code = error.systemCode;
         out->offset = error.offset;

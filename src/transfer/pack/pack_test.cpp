@@ -41,11 +41,14 @@ void makeTree(const fs::path& root) {
     std::ofstream(root / "sub" / "empty", std::ios::binary);
 }
 
-const Files expected{
-    {"big.bin", noise(std::size_t{10} << 20)},
-    {"sub/empty", ""},
-    {"sub/text.txt", std::string(100'000, 'a')},
-};
+const Files& expectedFiles() {
+    static const Files files{
+        {"big.bin", noise(std::size_t{10} << 20)},
+        {"sub/empty", ""},
+        {"sub/text.txt", std::string(100'000, 'a')},
+    };
+    return files;
+}
 
 void drive(Pack& pack) {
     while (true) {
@@ -191,7 +194,7 @@ TEST_CASE("a packed ZIP holds the folder contents and an unfinished one is remov
         };
         REQUIRE(reader->streamEntry(entry, scratch, sink));
     }
-    CHECK(found == expected);
+    CHECK(found == expectedFiles());
 }
 
 TEST_CASE("a large tree is listed over several steps without packing the output into itself") {
@@ -232,7 +235,7 @@ TEST_CASE("packed cpio decodes from both compressions") {
         CHECK(pack->progress().outputBytes == stream.size());
 
         auto plain = compression == PackCompression::Gzip ? ungzip(stream) : undvzip(stream);
-        CHECK(parseOdc(plain) == expected);
+        CHECK(parseOdc(plain) == expectedFiles());
     }
 }
 

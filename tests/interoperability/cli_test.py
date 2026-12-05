@@ -27,6 +27,7 @@ EXIT_INVALID = 4
 EXIT_INTEGRITY = 5
 EXIT_UNSAFE_PATH = 7
 EXIT_IO = 8
+EXIT_LIMIT = 9
 EXIT_ALREADY_EXISTS = 10
 
 BALE = Path(sys.argv[1]).resolve()
@@ -1290,6 +1291,53 @@ def test_equals_options(work, source):
         check("equals zip contents", "hello.txt" in handle.namelist(), "missing entry")
 
 
+def test_unreadable_source(work):
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    tree = work / "unreadable-tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "fine.txt").write_bytes(b"fine")
+    locked = tree / "sub" / "locked.txt"
+    locked.write_bytes(b"secret")
+    locked.chmod(0)
+    try:
+        for name in ("unreadable.bale", "unreadable.zip", "unreadable.tar.gz"):
+            archive = work / name
+            result = run("create", archive, tree, cwd=work)
+            expect_exit(f"{name} unreadable source", result, EXIT_IO)
+            check(
+                f"{name} names the unreadable file",
+                "sub/locked.txt" in result.stderr,
+                result.stderr,
+            )
+            check(f"{name} leaves no partial archive", not archive.exists(), "archive left behind")
+    finally:
+        locked.chmod(0o644)
+
+
+def test_extract_limits(work, source):
+    for name in ("limits.bale", "limits.zip", "limits.tar.gz"):
+        archive = work / name
+        expect_exit(f"{name} create", run("create", archive, source, cwd=work), EXIT_OK)
+        for option, value in (("--max-total", "1K"), ("--max-entry", "1K"), ("--max-entries", "2")):
+            output = work / f"limits-{name}-{option[2:]}"
+            result = run("extract", archive, "-o", output, option, value, cwd=work)
+            expect_exit(f"{name} {option}", result, EXIT_LIMIT)
+
+        roomy = work / f"limits-{name}-roomy"
+        expect_exit(
+            f"{name} roomy limits",
+            run("extract", archive, "-o", roomy, "--max-total", "1G", "--max-entry", "1G", cwd=work),
+            EXIT_OK,
+        )
+        check(f"{name} roomy contents", same_tree(source, roomy), "extracted tree differs")
+
+    archive = work / "limits.bale"
+    for value in ("0", "ten", "-1", "1X", ""):
+        result = run("extract", archive, "-o", work / "limits-bad", "--max-total", value, cwd=work)
+        expect_exit(f"bad limit {value!r}", result, EXIT_USAGE)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="bale-cli-") as directory:
         work = Path(directory)
@@ -1318,6 +1366,8 @@ def main():
             lambda: test_udf(work),
             lambda: test_extraction_filters(work, source),
             lambda: test_equals_options(work, source),
+            lambda: test_extract_limits(work, source),
+            lambda: test_unreadable_source(work),
         ]
         for index, run_check in enumerate(checks):
             try:

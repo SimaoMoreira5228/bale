@@ -188,13 +188,13 @@ Result<void> SourceWalk::openInput(const SourceInput& input) {
     return {};
 }
 
-Result<void> SourceWalk::advance() {
-    auto next = walker_->next();
+Result<void> SourceWalk::advance(TreeWalker& walker) {
+    auto next = walker.next();
     if (!next) {
         return tl::unexpected<Error>(next.error());
     }
     if (*next == nullptr) {
-        for (const auto& item : walker_->skipped()) {
+        for (const auto& item : walker.skipped()) {
             list_.skipped.push_back(
                 SkippedPath{.path = prefix_ + item.path, .reason = item.reason}
             );
@@ -221,7 +221,7 @@ Result<bool> SourceWalk::step() {
 
     for (std::size_t visited = 0; visited < stepEntries; ++visited) {
         if (walker_) {
-            auto advanced = advance();
+            auto advanced = advance(*walker_);
             if (!advanced) {
                 return tl::unexpected<Error>(advanced.error());
             }

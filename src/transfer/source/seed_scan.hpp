@@ -45,7 +45,7 @@ class SeedScan {
     void list(const Directory& directory);
     void openNext();
     void start(Result<File> file);
-    [[nodiscard]] Result<std::size_t> readSome(ChunkStore& store);
+    [[nodiscard]] Result<std::size_t> readSome(ChunkStore& store, File& file);
     [[nodiscard]] Result<void> offer(ChunkStore& store, std::span<const std::byte> chunk);
 
     std::vector<std::filesystem::path> sources_;

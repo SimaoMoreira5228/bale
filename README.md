@@ -39,6 +39,8 @@ Existing files are left alone unless you pass `--replace` or `--skip-existing`. 
 
 `--include` and `--exclude` take globs and can be repeated. `*` and `?` stop at `/`, `**` crosses it, and a plain name like `docs` covers everything under it. Excludes win.
 
+Extraction also stops when an archive grows past a limit (exit 9). The defaults are generous, 1 TiB in total, 256 GiB per file and 10 million entries, so tighten them for archives you don't trust with `--max-total`, `--max-entry` and `--max-entries`. Sizes take a K, M, G or T suffix.
+
 Names from the archive are escaped before they reach your terminal, so a file called `\x1b[31m...` can't recolor your shell or hide behind a bidi override.
 
 ## Presets and codecs

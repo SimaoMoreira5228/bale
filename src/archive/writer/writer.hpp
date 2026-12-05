@@ -145,6 +145,10 @@ class Writer {
         return skipped_;
     }
 
+    [[nodiscard]] const std::string& failedPath() const {
+        return failedPath_;
+    }
+
     [[nodiscard]] Result<WriteSummary> finish();
 
     [[nodiscard]] Result<void> addSignSeed(crypto::SecretBytes seed);
@@ -265,6 +269,7 @@ class Writer {
     std::vector<IndexEntry> index_;
     ChunkTable table_;
     std::vector<SkippedPath> skipped_;
+    std::string failedPath_;
     std::optional<OpenFile> openFile_;
     bool encrypted_ = false;
     std::uint64_t epoch_ = 0;

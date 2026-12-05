@@ -70,7 +70,7 @@ class SourceWalk {
 
   private:
     [[nodiscard]] Result<void> openInput(const SourceInput& input);
-    [[nodiscard]] Result<void> advance();
+    [[nodiscard]] Result<void> advance(TreeWalker& walker);
     void resolveRoots();
     [[nodiscard]] Result<void> add(SourceEntry entry);
     [[nodiscard]] Result<bool> follow(SourceEntry& entry);

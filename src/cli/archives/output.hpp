@@ -47,6 +47,7 @@ struct OutputOptions {
 struct OutputSummary {
     std::uint64_t entries = 0;
     std::uint64_t archiveSize = 0;
+    std::uint64_t skipped = 0;
     std::optional<archive::WriteSummary> native{};
 };
 

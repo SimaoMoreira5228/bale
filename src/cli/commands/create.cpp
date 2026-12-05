@@ -36,10 +36,24 @@ Result<archive::ParityConfig> resolveParity(const CreateOptions& options) {
     return config;
 }
 
-Result<void> addTree(ArchiveOutput& output, TreeWalker& walker) {
+std::string failureContext(std::string_view root, std::string_view failed) {
+    if (failed.empty()) {
+        return std::string(root);
+    }
+    while (root.size() > 1 && root.ends_with('/')) {
+        root.remove_suffix(1);
+    }
+    std::string context(root);
+    context.push_back('/');
+    context.append(failed);
+    return context;
+}
+
+Result<void> addTree(ArchiveOutput& output, TreeWalker& walker, std::string& failed) {
     while (true) {
         auto next = walker.next();
         if (!next) {
+            failed = walker.failedPath();
             return tl::unexpected<Error>(next.error());
         }
         if (*next == nullptr) {
@@ -67,6 +81,7 @@ Result<void> addTree(ArchiveOutput& output, TreeWalker& walker) {
             break;
         }
         if (!added) {
+            failed = entry.path;
             return added;
         }
     }
@@ -131,7 +146,7 @@ ExitCode writeArchive(
         auto added = writer->addTree(pathFromUtf8(directory), pathFromUtf8(archivePath));
         reportSkipped(writer->skipped());
         if (!added) {
-            return reportFailure(directory, added.error());
+            return reportFailure(failureContext(directory, writer->failedPath()), added.error());
         }
         auto summary = writer->finish();
         if (!summary) {
@@ -187,10 +202,11 @@ ExitCode writeArchive(
         return reportFailure(directory, walker.error());
     }
 
-    auto added = addTree(*output, *walker);
+    std::string failedPath;
+    auto added = addTree(*output, *walker, failedPath);
     reportSkipped(walker->skipped());
     if (!added) {
-        return reportFailure(directory, added.error());
+        return reportFailure(failureContext(directory, failedPath), added.error());
     }
 
     auto summary = output->finish();
@@ -348,7 +364,7 @@ ExitCode updateArchive(
         auto added = writer->addTree(pathFromUtf8(directory), pathFromUtf8(archivePath));
         reportSkipped(writer->skipped());
         if (!added) {
-            return reportFailure(directory, added.error());
+            return reportFailure(failureContext(directory, writer->failedPath()), added.error());
         }
         auto summary = writer->finish();
         if (!summary) {
@@ -393,7 +409,7 @@ ExitCode updateArchive(
     auto added = writer->addTree(pathFromUtf8(directory), pathFromUtf8(archivePath));
     reportSkipped(writer->skipped());
     if (!added) {
-        return reportFailure(directory, added.error());
+        return reportFailure(failureContext(directory, writer->failedPath()), added.error());
     }
 
     auto summary = writer->finish();
