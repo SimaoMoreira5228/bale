@@ -1,5 +1,7 @@
 add_library(bale_cli STATIC
     archives/commands.cpp
+    archives/list.cpp
+    archives/test.cpp
     archives/input.cpp
     archives/output.cpp
     commands/compact.cpp
@@ -7,6 +9,8 @@ add_library(bale_cli STATIC
     commands/create.cpp
     commands/update_sevenzip.cpp
     commands/extract.cpp
+    commands/extract_containers.cpp
+    commands/extract_images.cpp
     commands/formats.cpp
     commands/history.cpp
     commands/info.cpp
@@ -24,6 +28,10 @@ target_link_libraries(bale_cli
 
 add_executable(bale
     main.cpp
+    arguments.cpp
+    read_commands.cpp
+    write_commands.cpp
+    extract_command.cpp
 )
 target_link_libraries(bale PRIVATE
     bale_cli

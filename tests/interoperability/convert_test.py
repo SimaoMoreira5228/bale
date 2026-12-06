@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -7,7 +8,8 @@ from pathlib import Path
 
 BALE = Path(sys.argv[1]).resolve()
 FORMATS = ["bale", "zip", "7z", "tar", "tar.gz", "tar.zst"]
-KEEPS_HARDLINKS = {"bale", "tar", "tar.gz", "tar.zst"}
+EXTERNAL = ["cpio"]
+KEEPS_HARDLINKS = {"bale", "tar", "tar.gz", "tar.zst", "cpio"}
 failures = []
 
 
@@ -134,7 +136,21 @@ def main():
             if made.returncode != 0:
                 failures.append(f"create {origin}: {made.stderr}")
 
-        for origin in FORMATS:
+        if shutil.which("cpio"):
+            listing = subprocess.run(
+                ["find", ".", "-mindepth", "1", "-print0"], cwd=source, capture_output=True, check=True
+            ).stdout
+            with open(work / "origin.cpio", "wb") as out:
+                subprocess.run(
+                    ["cpio", "-o", "-H", "newc", "-0"],
+                    cwd=source,
+                    input=listing,
+                    stdout=out,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                )
+
+        for origin in FORMATS + EXTERNAL:
             if not (work / f"origin.{origin}").exists():
                 continue
             for target in FORMATS:
