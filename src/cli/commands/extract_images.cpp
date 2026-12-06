@@ -293,6 +293,8 @@ extractBaleEntry(Session& session, archive::Reader& reader, const archive::Manif
     EntryMetadata metadata{
         .mode = entry.mode,
         .mtimeNanoseconds = entry.mtimeNanoseconds,
+        .uid = entry.uid,
+        .gid = entry.gid,
     };
     switch (entry.kind) {
     case archive::EntryKind::Directory:

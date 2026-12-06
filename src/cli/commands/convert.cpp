@@ -3,6 +3,7 @@
 #include "cli/archives/filesystem_path.hpp"
 #include "cli/archives/input.hpp"
 #include "cli/archives/output.hpp"
+#include "cli/archives/owner.hpp"
 #include "cli/terminal/terminal_text.hpp"
 #include "formats/ar/reader.hpp"
 #include "formats/cab/reader.hpp"
@@ -166,6 +167,8 @@ Result<void> convertTarEntry(Conversion& conversion, tar::Reader& reader, const 
     archive::EntryAttributes attributes{
         .mtimeNanoseconds = joinTime(entry.mtimeSeconds, entry.mtimeNanoseconds),
         .mode = entry.mode & permissionBits,
+        .uid = ownerId(entry.uid),
+        .gid = ownerId(entry.gid),
     };
     switch (entry.kind) {
     case tar::EntryKind::Directory:
@@ -784,6 +787,8 @@ Result<void> convertBaleEntry(
     archive::EntryAttributes attributes{
         .mtimeNanoseconds = entry.mtimeNanoseconds,
         .mode = maskedMode(entry.mode),
+        .uid = entry.uid,
+        .gid = entry.gid,
     };
     switch (entry.kind) {
     case archive::EntryKind::Directory:
@@ -807,6 +812,8 @@ Result<void> convertBaleEntry(
             archive::EntryAttributes shared{
                 .mtimeNanoseconds = original.mtimeNanoseconds,
                 .mode = maskedMode(original.mode),
+                .uid = original.uid,
+                .gid = original.gid,
             };
             return conversion.copyFile(*path, original.length, shared, [&](auto&& sink) {
                 return reader.streamFile(original, sink);

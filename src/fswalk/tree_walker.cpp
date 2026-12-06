@@ -46,6 +46,8 @@ struct NodeInfo {
     NodeType type = NodeType::Special;
     std::optional<std::int64_t> mtimeNanoseconds{};
     std::uint32_t mode = 0;
+    std::optional<std::uint32_t> uid{};
+    std::optional<std::uint32_t> gid{};
     std::uint64_t device = 0;
     std::uint64_t inode = 0;
     std::uint64_t links = 1;
@@ -248,6 +250,8 @@ Result<NodeInfo> inspect(const fs::path& path) {
         info.type = NodeType::Symlink;
     }
     info.mode = static_cast<std::uint32_t>(status.st_mode) & walkPermissionBits;
+    info.uid = static_cast<std::uint32_t>(status.st_uid);
+    info.gid = static_cast<std::uint32_t>(status.st_gid);
     info.device = static_cast<std::uint64_t>(status.st_dev);
     info.inode = static_cast<std::uint64_t>(status.st_ino);
     info.links = static_cast<std::uint64_t>(status.st_nlink);
@@ -444,6 +448,8 @@ Result<bool> TreeWalker::visit(const Child& child) {
         .path = relative_,
         .mtimeNanoseconds = info->mtimeNanoseconds,
         .mode = info->mode,
+        .uid = info->uid,
+        .gid = info->gid,
     };
     switch (info->type) {
     case NodeType::Special:

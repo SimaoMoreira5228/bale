@@ -75,6 +75,8 @@ tar::WriteEntry tarEntry(
         .mode = attributes.mode.value_or(defaultMode),
         .kind = kind,
     };
+    entry.uid = attributes.uid.value_or(0);
+    entry.gid = attributes.gid.value_or(0);
     if (attributes.mtimeNanoseconds) {
         auto time = splitTime(*attributes.mtimeNanoseconds);
         entry.mtimeSeconds = time.seconds;

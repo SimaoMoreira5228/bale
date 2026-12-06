@@ -64,6 +64,8 @@ Result<void> addTree(ArchiveOutput& output, TreeWalker& walker, std::string& fai
         archive::EntryAttributes attributes{
             .mtimeNanoseconds = entry.mtimeNanoseconds,
             .mode = entry.mode,
+            .uid = entry.uid,
+            .gid = entry.gid,
         };
         Result<void> added;
         switch (entry.kind) {

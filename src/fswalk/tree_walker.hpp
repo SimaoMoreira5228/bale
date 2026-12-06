@@ -31,6 +31,8 @@ struct WalkEntry {
     std::uint64_t size = 0;
     std::optional<std::int64_t> mtimeNanoseconds{};
     std::optional<std::uint32_t> mode{};
+    std::optional<std::uint32_t> uid{};
+    std::optional<std::uint32_t> gid{};
     WalkKind kind = WalkKind::Regular;
 };
 

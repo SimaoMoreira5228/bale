@@ -70,6 +70,8 @@ commands:
       --include <glob>        only extract matching paths; a plain directory also takes its subtree
       --exclude <glob>        skip matching paths, wins over --include; * and ? stop at /, ** crosses
       --allow-symlinks        create symlinks whose target stays inside the output
+      --same-owner            restore the stored owner and group (needs the right privileges)
+      --special-mode-bits     restore setuid, setgid and sticky bits
       --portable-names        refuse names Windows cannot hold (always done on Windows)
       --sync                  flush every file to disk before moving it into place
       --max-total <size>      refuse archives that expand past this many bytes (default 1T)

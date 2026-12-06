@@ -22,6 +22,8 @@ constexpr std::uint32_t lengthField = 3;
 constexpr std::uint32_t chunksField = 4;
 constexpr std::uint32_t mtimeField = 5;
 constexpr std::uint32_t modeField = 6;
+constexpr std::uint32_t uidField = 7;
+constexpr std::uint32_t gidField = 8;
 constexpr std::uint32_t symlinkField = 9;
 constexpr std::uint32_t hardLinkField = 10;
 
@@ -128,6 +130,19 @@ Result<void> encodeEntry(
         }
     }
 
+    if (entry.uid) {
+        auto uid = writer.unsignedValue(uidField, Criticality::Noncritical, *entry.uid);
+        if (!uid) {
+            return uid;
+        }
+    }
+    if (entry.gid) {
+        auto gid = writer.unsignedValue(gidField, Criticality::Noncritical, *entry.gid);
+        if (!gid) {
+            return gid;
+        }
+    }
+
     if (entry.kind == EntryKind::Symlink) {
         return writer.bytes(symlinkField, Criticality::Critical, bytesOf(entry.target));
     }
@@ -146,6 +161,8 @@ struct RawEntry {
     std::uint64_t chunkCount = 0;
     std::optional<std::int64_t> mtime;
     std::optional<std::uint64_t> mode;
+    std::optional<std::uint64_t> uid;
+    std::optional<std::uint64_t> gid;
     bool hasPath = false;
     bool hasKind = false;
     bool hasLength = false;
@@ -155,14 +172,14 @@ struct RawEntry {
 };
 
 constexpr Criticality criticalityOf(std::uint32_t number) {
-    if (number == mtimeField || number == modeField) {
+    if (number == mtimeField || number == modeField || number == uidField || number == gidField) {
         return Criticality::Noncritical;
     }
     return Criticality::Critical;
 }
 
 constexpr bool isKnownEntryField(std::uint32_t number) {
-    return (number >= pathField && number <= modeField) || number == symlinkField ||
+    return (number >= pathField && number <= gidField) || number == symlinkField ||
         number == hardLinkField;
 }
 
@@ -424,6 +441,18 @@ Result<RawEntry> readEntryFields(
             raw.mode = *mode;
             break;
         }
+        case uidField:
+        case gidField: {
+            auto id = decodeTlvUnsigned(field);
+            if (!id) {
+                return tl::unexpected<Error>(id.error());
+            }
+            if (*id > std::numeric_limits<std::uint32_t>::max()) {
+                return fail(ErrorKind::Malformed, "owner id out of range", field.offset);
+            }
+            (field.number == uidField ? raw.uid : raw.gid) = *id;
+            break;
+        }
         case symlinkField:
             raw.symlink = field.value;
             raw.hasSymlink = true;
@@ -462,6 +491,9 @@ Result<void> checkKindFields(const RawEntry& raw, std::uint64_t offset) {
     }
     if (raw.mtime && hardLink) {
         return fail(ErrorKind::Malformed, "modification time present on a hard link", offset);
+    }
+    if ((raw.uid || raw.gid) && (symlink || hardLink)) {
+        return fail(ErrorKind::Malformed, "owner present on a link entry", offset);
     }
     if (raw.mode && *raw.mode > maxPermissionBits) {
         return fail(ErrorKind::Malformed, "mode has bits outside the permission bits", offset);
@@ -520,6 +552,12 @@ Result<ManifestEntry> decodeEntry(
     entry.mtimeNanoseconds = raw->mtime;
     if (raw->mode.has_value()) {
         entry.mode = static_cast<std::uint32_t>(raw->mode.value_or(0));
+    }
+    if (raw->uid.has_value()) {
+        entry.uid = static_cast<std::uint32_t>(raw->uid.value_or(0));
+    }
+    if (raw->gid.has_value()) {
+        entry.gid = static_cast<std::uint32_t>(raw->gid.value_or(0));
     }
     entry.firstChunk = static_cast<std::uint32_t>(firstChunk);
     entry.chunkCount = static_cast<std::uint32_t>(raw->chunkCount);

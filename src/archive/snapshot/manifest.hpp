@@ -32,6 +32,8 @@ struct ManifestEntry {
     std::uint64_t length = 0;
     std::optional<std::int64_t> mtimeNanoseconds{};
     std::optional<std::uint32_t> mode{};
+    std::optional<std::uint32_t> uid{};
+    std::optional<std::uint32_t> gid{};
     std::uint32_t firstChunk = 0;
     std::uint32_t chunkCount = 0;
     EntryKind kind = EntryKind::Regular;

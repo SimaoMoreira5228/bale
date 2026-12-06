@@ -218,6 +218,8 @@ Result<WriteSummary> Writer::compactEncrypted(
         (*pending)->length = entry.length;
         (*pending)->mtimeNanoseconds = entry.mtimeNanoseconds;
         (*pending)->mode = entry.mode;
+        (*pending)->uid = entry.uid;
+        (*pending)->gid = entry.gid;
         (*pending)->firstChunk = entry.firstChunk;
         (*pending)->chunkCount = entry.chunkCount;
     }

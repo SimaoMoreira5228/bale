@@ -241,6 +241,8 @@ Writer::addFile(std::string_view path, const File& source, const EntryAttributes
     stored.chunkCount = static_cast<std::uint32_t>(chunks_.size() - stored.firstChunk);
     stored.mtimeNanoseconds = attributes.mtimeNanoseconds;
     stored.mode = attributes.mode;
+    stored.uid = attributes.uid;
+    stored.gid = attributes.gid;
     return {};
 }
 
@@ -291,6 +293,8 @@ Result<void> Writer::addBytes(
     stored.chunkCount = static_cast<std::uint32_t>(chunks_.size() - stored.firstChunk);
     stored.mtimeNanoseconds = attributes.mtimeNanoseconds;
     stored.mode = attributes.mode;
+    stored.uid = attributes.uid;
+    stored.gid = attributes.gid;
     return {};
 }
 
@@ -306,6 +310,8 @@ Result<void> Writer::beginFile(std::string_view path, const EntryAttributes& att
     }
     (*entry)->mtimeNanoseconds = attributes.mtimeNanoseconds;
     (*entry)->mode = attributes.mode;
+    (*entry)->uid = attributes.uid;
+    (*entry)->gid = attributes.gid;
     openFile_ = OpenFile{
         .position = entries_.size() - 1,
         .cutter = ChunkCutter(chunkingOf(options_)),
@@ -375,6 +381,8 @@ Result<void> Writer::addWalked(const WalkEntry& entry) {
     EntryAttributes attributes{
         .mtimeNanoseconds = entry.mtimeNanoseconds,
         .mode = entry.mode,
+        .uid = entry.uid,
+        .gid = entry.gid,
     };
     switch (entry.kind) {
     case WalkKind::Directory:

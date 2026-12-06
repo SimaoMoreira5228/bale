@@ -87,6 +87,20 @@ Result<timespec> toTimespec(std::int64_t nanoseconds) {
     return result;
 }
 
+Result<void> applyOwner(int fd, const EntryMetadata& metadata, bool restore) {
+    if (!restore || (!metadata.uid && !metadata.gid)) {
+        return {};
+    }
+
+    constexpr auto keep = static_cast<std::uint32_t>(-1);
+    const auto uid = static_cast<uid_t>(metadata.uid.value_or(keep));
+    const auto gid = static_cast<gid_t>(metadata.gid.value_or(keep));
+    if (::fchown(fd, uid, gid) != 0) {
+        return systemFailure(ErrorKind::Io, "cannot restore file ownership");
+    }
+    return {};
+}
+
 Result<void> applyTimes(int fd, const char* name, const EntryMetadata& metadata, bool restore) {
     if (!restore || !metadata.mtimeNanoseconds) {
         return {};
@@ -352,6 +366,11 @@ Extractor::createDirectory(const ArchivePath& path, const EntryMetadata& metadat
         return EntryResult{};
     }
 
+    auto owned = applyOwner(fd, metadata, policy_.restoreOwnership);
+    if (!owned) {
+        return tl::unexpected<Error>(owned.error());
+    }
+
     if (::fchmod(fd, static_cast<mode_t>(directoryMode(metadata))) != 0) {
         return systemFailure(ErrorKind::Io, "cannot set directory permissions");
     }
@@ -439,6 +458,11 @@ Result<PendingFile> Extractor::beginFile(
 
 Result<EntryResult> Extractor::finishFile(PendingFile& file) {
     const int fd = file.file_.get();
+    auto owned = applyOwner(fd, file.metadata_, policy_.restoreOwnership);
+    if (!owned) {
+        return tl::unexpected<Error>(owned.error());
+    }
+
     if (::fchmod(fd, static_cast<mode_t>(fileMode(file.metadata_))) != 0) {
         return systemFailure(ErrorKind::Io, "cannot set file permissions");
     }

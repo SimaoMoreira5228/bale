@@ -97,6 +97,14 @@ int runExtract(std::span<const std::string_view> arguments) {
             policy.windowsNames = true;
             continue;
         }
+        if (argument == "--same-owner") {
+            policy.restoreOwnership = true;
+            continue;
+        }
+        if (argument == "--special-mode-bits") {
+            policy.restoreSpecialModeBits = true;
+            continue;
+        }
         if (argument == "--allow-symlinks") {
             policy.symlinks = bale::SymlinkPolicy::AllowContained;
             continue;

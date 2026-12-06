@@ -4,6 +4,7 @@
 #include "cli/archives/commands.hpp"
 #include "cli/archives/filesystem_path.hpp"
 #include "cli/archives/input.hpp"
+#include "cli/archives/owner.hpp"
 #include "cli/archives/unlock.hpp"
 #include "cli/terminal/terminal_text.hpp"
 #include "extract/entry_filter.hpp"

@@ -46,6 +46,8 @@ extractTarEntry(Session& session, tar::Reader& reader, const tar::Entry& entry) 
     EntryMetadata metadata{
         .mode = entry.mode,
         .mtimeNanoseconds = unixNanoseconds(entry.mtimeSeconds, entry.mtimeNanoseconds),
+        .uid = ownerId(entry.uid),
+        .gid = ownerId(entry.gid),
     };
     switch (entry.kind) {
     case tar::EntryKind::Directory:

@@ -35,6 +35,8 @@ Most commands take `--json` if you'd rather parse the output. It prints one JSON
 
 `extract` never writes outside the output directory. It refuses `..`, absolute paths, drive letters and Windows device names. Symlinks are refused too, unless you pass `--allow-symlinks`, and even then only links that stay inside the output get created.
 
+By default `extract` drops setuid, setgid and sticky bits and leaves files owned by you. `--special-mode-bits` keeps the bits, and `--same-owner` restores the stored owner and group, which usually needs root. Bale archives and tar record both.
+
 Existing files are left alone unless you pass `--replace` or `--skip-existing`. Each file is written under a temporary name and moved into place only when it's complete and its checksum matches. You never end up with a half-written file under its real name.
 
 `--include` and `--exclude` take globs and can be repeated. `*` and `?` stop at `/`, `**` crosses it, and a plain name like `docs` covers everything under it. Excludes win.

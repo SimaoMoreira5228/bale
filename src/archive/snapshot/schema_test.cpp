@@ -475,6 +475,31 @@ TEST_CASE("MANIFEST rejects non-canonical paths but leaves Windows naming rules 
     );
 }
 
+TEST_CASE("MANIFEST carries owner ids on files and directories and refuses them on links") {
+    Manifest owned = manifestOf({file("a")});
+    owned.entries[0].uid = 1000;
+    owned.entries[0].gid = 4'000'000'000;
+
+    Manifest decoded;
+    REQUIRE(decodeManifest(encodedManifest(owned), 0, {}, decoded));
+    REQUIRE(decoded.entries.size() == 1);
+    CHECK(decoded.entries[0].uid == 1000);
+    CHECK(decoded.entries[0].gid == 4'000'000'000);
+
+    Manifest bare = manifestOf({file("a")});
+    REQUIRE(decodeManifest(encodedManifest(bare), 0, {}, decoded));
+    CHECK_FALSE(decoded.entries[0].uid);
+    CHECK_FALSE(decoded.entries[0].gid);
+
+    Manifest symlink = manifestOf({ManifestEntry{
+        .path = "s",
+        .target = "t",
+        .uid = 0,
+        .kind = EntryKind::Symlink,
+    }});
+    CHECK(manifestError(symlink) == ErrorKind::Malformed);
+}
+
 TEST_CASE("MANIFEST enforces per-kind fields and exact chunk coverage") {
     Manifest mismatch = manifestOf({file("a")});
     mismatch.chunks.push_back(syntheticKey(5));

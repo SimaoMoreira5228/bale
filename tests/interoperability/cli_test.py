@@ -1330,6 +1330,46 @@ def test_unreadable_source(work):
         locked.chmod(0o644)
 
 
+def test_ownership_and_special_bits(work):
+    if os.name == "nt":
+        return
+    tree = work / "owner-tree"
+    tree.mkdir()
+    program = tree / "program"
+    program.write_bytes(b"x")
+    program.chmod(0o4755)
+    for name in ("owner.bale", "owner.tar"):
+        archive = work / name
+        expect_exit(f"{name} create", run("create", archive, tree, cwd=work), 0)
+
+        plain = work / f"{name}-plain"
+        expect_exit(f"{name} extract", run("extract", archive, "-o", plain, cwd=work), 0)
+        check(
+            f"{name} drops setuid by default",
+            not (plain / "program").stat().st_mode & 0o4000,
+        )
+
+        kept = work / f"{name}-kept"
+        result = run(
+            "extract", archive, "-o", kept, "--same-owner", "--special-mode-bits", cwd=work
+        )
+        expect_exit(f"{name} same-owner extract", result, 0)
+        info = (kept / "program").stat()
+        check(f"{name} keeps setuid with the flag", bool(info.st_mode & 0o4000))
+        check(f"{name} restores the owner", info.st_uid == os.getuid() and info.st_gid == os.getgid())
+
+    converted = work / "owner-converted.tar"
+    expect_exit("owner convert", run("convert", work / "owner.bale", converted, cwd=work), 0)
+    with tarfile.open(converted) as archive:
+        member = archive.getmember("program")
+        check(
+            "convert carries the owner into tar",
+            member.uid == os.getuid() and member.gid == os.getgid(),
+            f"{member.uid}/{member.gid}",
+        )
+        check("convert carries setuid into tar", bool(member.mode & 0o4000), oct(member.mode))
+
+
 def test_extract_limits(work, source):
     for name in ("limits.bale", "limits.zip", "limits.tar.gz"):
         archive = work / name
@@ -1383,6 +1423,7 @@ def main():
             lambda: test_equals_options(work, source),
             lambda: test_extract_limits(work, source),
             lambda: test_unreadable_source(work),
+            lambda: test_ownership_and_special_bits(work),
         ]
         for index, run_check in enumerate(checks):
             try:

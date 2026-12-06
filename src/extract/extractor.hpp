@@ -70,6 +70,7 @@ struct ExtractPolicy {
     bool durable = false;
     bool restoreMtime = true;
     bool restoreSpecialModeBits = false;
+    bool restoreOwnership = false;
     std::uint32_t umask = 0022;
     std::vector<std::string> includes;
     std::vector<std::string> excludes;
@@ -78,6 +79,8 @@ struct ExtractPolicy {
 struct EntryMetadata {
     std::optional<std::uint32_t> mode;
     std::optional<std::int64_t> mtimeNanoseconds;
+    std::optional<std::uint32_t> uid{};
+    std::optional<std::uint32_t> gid{};
 };
 
 [[nodiscard]] std::optional<std::int64_t>

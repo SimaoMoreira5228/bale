@@ -357,6 +357,8 @@ Result<void> Writer::addDirectory(std::string_view path, const EntryAttributes& 
     }
     (*entry)->mtimeNanoseconds = attributes.mtimeNanoseconds;
     (*entry)->mode = attributes.mode;
+    (*entry)->uid = attributes.uid;
+    (*entry)->gid = attributes.gid;
     return {};
 }
 
@@ -524,12 +526,16 @@ Result<void> Writer::resolveHardLinks() {
         owner.chunkCount = former.chunkCount;
         owner.mtimeNanoseconds = former.mtimeNanoseconds;
         owner.mode = former.mode;
+        owner.uid = former.uid;
+        owner.gid = former.gid;
 
         former.kind = EntryKind::HardLink;
         former.length = 0;
         former.chunkCount = 0;
         former.mtimeNanoseconds.reset();
         former.mode.reset();
+        former.uid.reset();
+        former.gid.reset();
         former.targetOffset = owner.pathOffset;
         former.targetSize = owner.pathSize;
     }
@@ -563,6 +569,8 @@ Result<void> Writer::encodeManifestPayload() {
         entry.length = pending.length;
         entry.mtimeNanoseconds = pending.mtimeNanoseconds;
         entry.mode = pending.mode;
+        entry.uid = pending.uid;
+        entry.gid = pending.gid;
         entry.firstChunk = pending.firstChunk;
         entry.chunkCount = pending.chunkCount;
         entry.kind = pending.kind;
