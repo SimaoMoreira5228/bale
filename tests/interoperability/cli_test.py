@@ -1123,7 +1123,22 @@ def test_json_output(work, source):
         history.stdout,
     )
 
-    expect_exit("json update", run("update", archive, source, cwd=work), EXIT_OK)
+    unchanged = run("update", archive, source, cwd=work)
+    expect_exit("json update unchanged", unchanged, EXIT_OK)
+    check("json update says unchanged", "unchanged" in unchanged.stdout, unchanged.stdout)
+    history = run("history", archive, "--json", cwd=work)
+    check(
+        "json update unchanged adds no snapshot",
+        len(json.loads(history.stdout)) == 1,
+        history.stdout,
+    )
+
+    marker = source / "json-update-marker.txt"
+    marker.write_bytes(b"a new file\n")
+    try:
+        expect_exit("json update", run("update", archive, source, cwd=work), EXIT_OK)
+    finally:
+        marker.unlink()
     history = run("history", archive, "--json", cwd=work)
     expect_exit("json history two", history, EXIT_OK)
     snapshots = json.loads(history.stdout)

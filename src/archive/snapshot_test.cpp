@@ -164,3 +164,40 @@ TEST_CASE("compaction keeps the current snapshot and drops obsolete chunks") {
     CHECK(source->commit().generation == 2);
     CHECK(source->index().size() == 2);
 }
+
+TEST_CASE("an append that changes nothing leaves the archive untouched") {
+    TempPath temp;
+    {
+        auto writer = newWriter(temp.path());
+        REQUIRE(writer.addBytes("a.txt", bytesOf("same")));
+        REQUIRE(writer.addBytes("b.txt", bytesOf("other")));
+        REQUIRE(writer.finish());
+    }
+    auto before = bale::test::readAll(temp.path());
+
+    auto repeat = [&](std::string_view second) {
+        auto file = File::openAppend(temp.path());
+        REQUIRE(file);
+        auto writer = Writer::append(std::move(*file));
+        REQUIRE(writer);
+        REQUIRE(writer->addBytes("a.txt", bytesOf("same")));
+        REQUIRE(writer->addBytes("b.txt", bytesOf(second)));
+        auto summary = writer->finish();
+        REQUIRE(summary);
+        return *summary;
+    };
+
+    auto unchanged = repeat("other");
+    CHECK(unchanged.unchanged);
+    CHECK(bale::test::readAll(temp.path()) == before);
+
+    auto changed = repeat("different");
+    CHECK_FALSE(changed.unchanged);
+    CHECK(bale::test::readAll(temp.path()).size() > before.size());
+
+    auto input = File::openRead(temp.path());
+    REQUIRE(input);
+    auto reader = Reader::open(std::move(*input));
+    REQUIRE(reader);
+    CHECK(reader->commit().generation == 2);
+}

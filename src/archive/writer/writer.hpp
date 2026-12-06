@@ -80,6 +80,7 @@ struct WriteSummary {
     std::uint64_t chunkReferences = 0;
     std::uint64_t contentBytes = 0;
     std::uint64_t archiveSize = 0;
+    bool unchanged = false;
 };
 
 class Writer {
@@ -232,6 +233,10 @@ class Writer {
     [[nodiscard]] std::string_view nameAt(std::size_t offset, std::size_t size) const;
     [[nodiscard]] Result<void> sortEntries();
     [[nodiscard]] Result<void> resolveHardLinks();
+    [[nodiscard]] Result<void> encodeManifestPayload();
+    [[nodiscard]] WriterMetadata describeSelf() const;
+    [[nodiscard]] Result<Blake3Digest> digestWithCurrentWriter(Manifest previous);
+    [[nodiscard]] bool isUnchanged() const;
     [[nodiscard]] Result<RecordSpan> writeManifest(Blake3Digest& digest);
     [[nodiscard]] Result<RecordSpan> writeIndex(Blake3Digest& digest);
     [[nodiscard]] Result<ParityDescriptor>
@@ -255,8 +260,10 @@ class Writer {
     bool finished_ = false;
     std::uint64_t generation_ = 1;
     Blake3Digest previousCommit_{};
-    std::uint64_t previousFooterOffset_ = 0;
     std::optional<WriterMetadata> inheritedWriter_;
+    Blake3Digest previousManifest_{};
+    std::uint64_t previousIndexSize_ = 0;
+    std::uint64_t previousFooterOffset_ = 0;
     std::unique_ptr<ChunkPipeline> pipeline_;
     std::vector<std::byte> output_;
     std::vector<std::byte> descriptor_;

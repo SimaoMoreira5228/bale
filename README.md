@@ -45,6 +45,8 @@ Names from the archive are escaped before they reach your terminal, so a file ca
 
 ## Presets and codecs
 
+`update` leaves a bale archive alone when nothing changed, so it never adds an empty generation.
+
 `create` and `update` take a preset:
 
 - `balanced` is the default (zstd).

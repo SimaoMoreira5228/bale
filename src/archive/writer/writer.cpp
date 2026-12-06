@@ -201,6 +201,12 @@ Result<Writer> Writer::append(File file, const WriterOptions& options) {
     writer.previousFooterOffset_ = reader->footerOffset();
     writer.archiveId_ = reader->superblock().archiveId;
     writer.index_.assign(reader->index().begin(), reader->index().end());
+    writer.previousIndexSize_ = writer.index_.size();
+    auto sameContent = writer.digestWithCurrentWriter(reader->manifest());
+    if (!sameContent) {
+        return tl::unexpected<Error>(sameContent.error());
+    }
+    writer.previousManifest_ = *sameContent;
     for (std::uint32_t index = 0; index < writer.index_.size(); ++index) {
         writer.table_.insert(writer.index_, index);
     }
@@ -530,7 +536,24 @@ Result<void> Writer::resolveHardLinks() {
     return {};
 }
 
-Result<Writer::RecordSpan> Writer::writeManifest(Blake3Digest& digest) {
+WriterMetadata Writer::describeSelf() const {
+    if (inheritedWriter_) {
+        return *inheritedWriter_;
+    }
+
+    std::uint32_t chunkSize =
+        options_.chunkPolicy == ChunkPolicy::Cdc ? options_.cdc.target : options_.chunkSize;
+    return describeWriter(
+        writerName,
+        options_.compression,
+        options_.chunkPolicy,
+        chunkSize,
+        options_.cdc,
+        options_.workers
+    );
+}
+
+Result<void> Writer::encodeManifestPayload() {
     Manifest manifest;
     manifest.entries.reserve(entries_.size());
     for (const auto& pending : entries_) {
@@ -549,17 +572,7 @@ Result<Writer::RecordSpan> Writer::writeManifest(Blake3Digest& digest) {
         manifest.objectIds = std::move(objectIds_);
     }
     manifest.comment = options_.comment;
-    std::uint32_t chunkSize =
-        options_.chunkPolicy == ChunkPolicy::Cdc ? options_.cdc.target : options_.chunkSize;
-    manifest.writer = inheritedWriter_ ? *inheritedWriter_
-                                       : describeWriter(
-                                             writerName,
-                                             options_.compression,
-                                             options_.chunkPolicy,
-                                             chunkSize,
-                                             options_.cdc,
-                                             options_.workers
-                                         );
+    manifest.writer = describeSelf();
 
     auto encoded = encodeManifest(manifest, payload_);
     chunks_ = std::move(manifest.chunks);
@@ -569,7 +582,10 @@ Result<Writer::RecordSpan> Writer::writeManifest(Blake3Digest& digest) {
     if (!encoded) {
         return tl::unexpected<Error>(poison(encoded.error()).error());
     }
+    return {};
+}
 
+Result<Writer::RecordSpan> Writer::writeManifest(Blake3Digest& digest) {
     if (!encrypted_) {
         Manifest decoded;
         auto valid = decodeManifest(payload_, 0, options_.limits, decoded);
@@ -680,6 +696,27 @@ Result<void> Writer::writeSignatures(
     return {};
 }
 
+Result<Blake3Digest> Writer::digestWithCurrentWriter(Manifest previous) {
+    previous.comment = options_.comment;
+    previous.writer = describeSelf();
+    std::vector<std::byte> encoded;
+    auto written = encodeManifest(previous, encoded);
+    if (!written) {
+        return tl::unexpected<Error>(written.error());
+    }
+    return Blake3::of(HashDomain::Manifest, encoded);
+}
+
+bool Writer::isUnchanged() const {
+    if (generation_ == 1 || encrypted_ || !signSeeds_.empty()) {
+        return false;
+    }
+    if (index_.size() != previousIndexSize_) {
+        return false;
+    }
+    return Blake3::of(HashDomain::Manifest, payload_) == previousManifest_;
+}
+
 Result<WriteSummary> Writer::finish() {
     auto usable = check();
     if (!usable) {
@@ -712,6 +749,21 @@ Result<WriteSummary> Writer::finish() {
     if (encrypted_) {
         commit.requiredFeatures |= encryptedCommitFeature;
         commit.epoch = epoch_;
+    }
+    auto encodedManifest = encodeManifestPayload();
+    if (!encodedManifest) {
+        return tl::unexpected<Error>(encodedManifest.error());
+    }
+    if (isUnchanged()) {
+        finished_ = true;
+        return WriteSummary{
+            .entries = entries_.size(),
+            .dataRecords = index_.size(),
+            .chunkReferences = chunks_.size(),
+            .contentBytes = contentBytes_,
+            .archiveSize = position_,
+            .unchanged = true,
+        };
     }
     auto manifest = writeManifest(commit.manifest.digest);
     if (!manifest) {

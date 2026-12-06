@@ -418,6 +418,15 @@ ExitCode updateArchive(
     }
 
     std::string escaped;
+    if (summary->unchanged) {
+        std::println(
+            "unchanged {}: nothing to add, {} entries, {} bytes total",
+            escapeForTerminal(archivePath, escaped),
+            summary->entries,
+            summary->archiveSize
+        );
+        return ExitCode::Ok;
+    }
     std::println(
         "updated {}: {} entries, {} bytes of content in {} unique of {} chunks, {} bytes total",
         escapeForTerminal(archivePath, escaped),
