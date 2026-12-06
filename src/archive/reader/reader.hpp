@@ -83,6 +83,10 @@ class Reader {
         return index_;
     }
 
+    [[nodiscard]] std::uint32_t deltaDepth() const {
+        return deltaDepth_;
+    }
+
     [[nodiscard]] std::uint64_t footerOffset() const {
         return footerOffset_;
     }
@@ -176,6 +180,15 @@ class Reader {
         std::uint64_t maxPayload,
         std::vector<std::byte>& buffer
     );
+    struct MetadataLayer {
+        std::vector<std::byte> manifestBytes;
+        std::vector<std::byte> indexBytes;
+        Manifest manifest;
+        IndexLayer index;
+    };
+
+    [[nodiscard]] Result<void>
+    readLayer(const Commit& commit, std::uint64_t commitOffset, MetadataLayer& layer);
     [[nodiscard]] Result<void> loadMetadata();
     [[nodiscard]] Result<void> loadMetadataEncrypted();
     [[nodiscard]] Result<void> loadSignatures();
@@ -210,6 +223,8 @@ class Reader {
     Blake3Digest commitDigest_{};
     std::vector<std::byte> manifestBytes_;
     std::vector<std::byte> indexBytes_;
+    std::vector<std::vector<std::byte>> retainedBytes_;
+    std::uint32_t deltaDepth_ = 0;
     std::vector<std::byte> buffer_;
     std::vector<std::byte> decodedBuffer_;
     std::vector<std::byte> descriptor_;

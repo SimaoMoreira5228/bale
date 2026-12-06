@@ -15,6 +15,7 @@ namespace {
 
 constexpr std::uint64_t maxDataPayload = 1 + maxDataDescriptorSize + maxChunkSize;
 constexpr std::uint64_t maxCommitPayload = 4096;
+constexpr std::size_t maxDeltaChain = 64;
 
 bool spansOverlap(std::uint64_t offset, std::uint64_t length, const RecordReference& record) {
     return offset < record.offset + record.length && record.offset < offset + length;
@@ -94,12 +95,13 @@ Result<Record> Reader::readRecord(
     return *record;
 }
 
-Result<void> Reader::loadMetadata() {
-    const RecordReference& manifest = commit_.manifest;
-    const RecordReference& index = commit_.index;
+Result<void>
+Reader::readLayer(const Commit& commit, std::uint64_t commitOffset, MetadataLayer& layer) {
+    const RecordReference& manifest = commit.manifest;
+    const RecordReference& index = commit.index;
     for (const RecordReference* record : {&manifest, &index}) {
         if (record->offset < superblockSize ||
-            !fitsWithin(record->offset, record->length, footer_.commitOffset)) {
+            !fitsWithin(record->offset, record->length, commitOffset)) {
             return fail(ErrorKind::Malformed, "metadata record outside the committed region");
         }
     }
@@ -112,7 +114,7 @@ Result<void> Reader::loadMetadata() {
         manifest.length,
         RecordType::Manifest,
         options_.maxMetadataBytes,
-        manifestBytes_
+        layer.manifestBytes
     );
     if (!manifestRecord) {
         return tl::unexpected<Error>(manifestRecord.error());
@@ -129,7 +131,7 @@ Result<void> Reader::loadMetadata() {
         index.length,
         RecordType::Index,
         options_.maxMetadataBytes,
-        indexBytes_
+        layer.indexBytes
     );
     if (!indexRecord) {
         return tl::unexpected<Error>(indexRecord.error());
@@ -141,11 +143,11 @@ Result<void> Reader::loadMetadata() {
         return fail(ErrorKind::Integrity, "index digest mismatch", index.offset);
     }
 
-    auto decodedIndex = decodeIndex(
+    auto decodedIndex = decodeIndexLayer(
         indexRecord->payload,
         index.offset + recordPrefixSize,
         std::numeric_limits<std::uint32_t>::max(),
-        index_
+        layer.index
     );
     if (!decodedIndex) {
         return decodedIndex;
@@ -155,10 +157,82 @@ Result<void> Reader::loadMetadata() {
         manifestRecord->payload,
         manifest.offset + recordPrefixSize,
         options_.limits,
-        manifest_
+        layer.manifest
     );
     if (!decodedManifest) {
         return decodedManifest;
+    }
+
+    bool featureDelta = (commit.requiredFeatures & deltaCommitFeature) != 0;
+    if (layer.manifest.delta != featureDelta || layer.index.delta != featureDelta) {
+        return fail(
+            ErrorKind::Malformed,
+            "delta metadata disagrees with the commit features",
+            manifest.offset
+        );
+    }
+    return {};
+}
+
+Result<void> Reader::loadMetadata() {
+    MetadataLayer top;
+    auto read = readLayer(commit_, footer_.commitOffset, top);
+    if (!read) {
+        return read;
+    }
+
+    deltaDepth_ = 0;
+    retainedBytes_.clear();
+    std::vector<MetadataLayer> chain;
+    chain.push_back(std::move(top));
+    std::uint64_t generation = commit_.generation;
+    while (chain.back().manifest.delta) {
+        if (chain.size() > maxDeltaChain) {
+            return fail(ErrorKind::Malformed, "delta metadata chain is too long");
+        }
+        if (generation == 1) {
+            return fail(ErrorKind::Malformed, "delta metadata without a base generation");
+        }
+        --generation;
+        auto previous = std::ranges::find_if(generations_, [generation](const Generation& item) {
+            return item.commit.generation == generation;
+        });
+        if (previous == generations_.end()) {
+            return fail(ErrorKind::Malformed, "delta metadata base generation is missing");
+        }
+        MetadataLayer layer;
+        auto loaded = readLayer(previous->commit, previous->footer.commitOffset, layer);
+        if (!loaded) {
+            return loaded;
+        }
+        chain.push_back(std::move(layer));
+    }
+    deltaDepth_ = static_cast<std::uint32_t>(chain.size() - 1);
+
+    Manifest merged = std::move(chain.back().manifest);
+    std::vector<IndexEntry> mergedIndex = std::move(chain.back().index.entries);
+    for (std::size_t position = chain.size() - 1; position-- > 0;) {
+        Manifest next;
+        auto manifestMerged =
+            applyManifestDelta(merged, chain[position].manifest, options_.limits, next);
+        if (!manifestMerged) {
+            return manifestMerged;
+        }
+        std::vector<IndexEntry> nextIndex;
+        auto indexMerged = mergeIndex(mergedIndex, chain[position].index.entries, nextIndex);
+        if (!indexMerged) {
+            return indexMerged;
+        }
+        merged = std::move(next);
+        mergedIndex = std::move(nextIndex);
+    }
+
+    manifest_ = std::move(merged);
+    index_ = std::move(mergedIndex);
+    manifestBytes_ = std::move(chain.front().manifestBytes);
+    indexBytes_ = std::move(chain.front().indexBytes);
+    for (std::size_t position = 1; position < chain.size(); ++position) {
+        retainedBytes_.push_back(std::move(chain[position].manifestBytes));
     }
 
     for (const auto& key : manifest_.chunks) {
@@ -166,7 +240,7 @@ Result<void> Reader::loadMetadata() {
             return fail(
                 ErrorKind::Malformed,
                 "manifest references a chunk missing from the index",
-                manifest.offset
+                commit_.manifest.offset
             );
         }
     }

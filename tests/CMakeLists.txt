@@ -19,6 +19,7 @@ add_executable(bale_tests
     ../src/archive/encryption/encrypted_attack_test.cpp
     ../src/archive/chunking/lzma2_chunk_test.cpp
     ../src/archive/chunking/pipeline_test.cpp
+    ../src/archive/snapshot/delta_test.cpp
     ../src/archive/snapshot/schema_test.cpp
     ../src/archive/signatures/signature_test.cpp
     ../src/archive/snapshot_test.cpp

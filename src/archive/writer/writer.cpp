@@ -202,14 +202,10 @@ Result<Writer> Writer::append(File file, const WriterOptions& options) {
     writer.archiveId_ = reader->superblock().archiveId;
     writer.index_.assign(reader->index().begin(), reader->index().end());
     writer.previousIndexSize_ = writer.index_.size();
-    auto sameContent = writer.digestWithCurrentWriter(reader->manifest());
-    if (!sameContent) {
-        return tl::unexpected<Error>(sameContent.error());
-    }
-    writer.previousManifest_ = *sameContent;
     for (std::uint32_t index = 0; index < writer.index_.size(); ++index) {
         writer.table_.insert(writer.index_, index);
     }
+    writer.parent_ = std::make_shared<Reader>(std::move(*reader));
     return writer;
 }
 
@@ -559,6 +555,71 @@ WriterMetadata Writer::describeSelf() const {
     );
 }
 
+namespace {
+
+constexpr std::uint32_t maxWriterDeltaDepth = 16;
+
+bool sameEntry(
+    const Manifest& left,
+    const ManifestEntry& first,
+    const Manifest& right,
+    const ManifestEntry& second
+) {
+    if (first.kind != second.kind || first.length != second.length ||
+        first.mtimeNanoseconds != second.mtimeNanoseconds || first.mode != second.mode ||
+        first.uid != second.uid || first.gid != second.gid || first.target != second.target) {
+        return false;
+    }
+    return std::ranges::equal(left.chunksOf(first), right.chunksOf(second));
+}
+
+}
+
+Result<bool> Writer::diffAgainstParent(const Manifest& current, Manifest& delta) {
+    if (!parent_ || encrypted_) {
+        return false;
+    }
+
+    const Manifest& previous = parent_->manifest();
+    const auto& before = previous.entries;
+    const auto& after = current.entries;
+    delta.delta = true;
+    auto keep = [&](const ManifestEntry& source) {
+        ManifestEntry entry = source;
+        entry.firstChunk = static_cast<std::uint32_t>(delta.chunks.size());
+        auto keys = current.chunksOf(source);
+        delta.chunks.insert(delta.chunks.end(), keys.begin(), keys.end());
+        delta.entries.push_back(entry);
+    };
+
+    std::size_t left = 0;
+    std::size_t right = 0;
+    while (left < before.size() || right < after.size()) {
+        if (right == after.size() ||
+            (left < before.size() && before[left].path < after[right].path)) {
+            delta.removed.push_back(before[left++].path);
+            continue;
+        }
+        if (left < before.size() && before[left].path == after[right].path) {
+            if (!sameEntry(previous, before[left], current, after[right])) {
+                keep(after[right]);
+            }
+            ++left;
+            ++right;
+            continue;
+        }
+        keep(after[right++]);
+    }
+
+    bool nothingNew = delta.entries.empty() && delta.removed.empty() &&
+        index_.size() == previousIndexSize_ && previous.comment == options_.comment;
+    unchangedContent_ = nothingNew;
+
+    std::size_t touched = delta.entries.size() + delta.removed.size();
+    bool small = touched <= after.size() / 2;
+    return small && parent_->deltaDepth() < maxWriterDeltaDepth;
+}
+
 Result<void> Writer::encodeManifestPayload() {
     Manifest manifest;
     manifest.entries.reserve(entries_.size());
@@ -582,7 +643,22 @@ Result<void> Writer::encodeManifestPayload() {
     manifest.comment = options_.comment;
     manifest.writer = describeSelf();
 
-    auto encoded = encodeManifest(manifest, payload_);
+    delta_ = false;
+    unchangedContent_ = false;
+    Result<void> encoded;
+    Manifest delta;
+    auto diffed = diffAgainstParent(manifest, delta);
+    if (!diffed) {
+        return tl::unexpected<Error>(poison(diffed.error()).error());
+    }
+    if (*diffed) {
+        delta.comment = manifest.comment;
+        delta.writer = manifest.writer;
+        encoded = encodeManifest(delta, payload_);
+        delta_ = true;
+    } else {
+        encoded = encodeManifest(manifest, payload_);
+    }
     chunks_ = std::move(manifest.chunks);
     if (encrypted_) {
         objectIds_ = std::move(manifest.objectIds);
@@ -623,10 +699,18 @@ Result<Writer::RecordSpan> Writer::writeManifest(Blake3Digest& digest) {
 }
 
 Result<Writer::RecordSpan> Writer::writeIndex(Blake3Digest& digest) {
-    std::vector<IndexEntry> sorted = index_;
+    std::vector<IndexEntry> sorted;
+    if (delta_) {
+        sorted.assign(
+            index_.begin() + static_cast<std::ptrdiff_t>(previousIndexSize_),
+            index_.end()
+        );
+    } else {
+        sorted = index_;
+    }
     std::ranges::sort(sorted, {}, &IndexEntry::key);
 
-    auto encoded = encodeIndex(sorted, payload_);
+    auto encoded = encodeIndex(sorted, payload_, delta_);
     if (!encoded) {
         return tl::unexpected<Error>(poison(encoded.error()).error());
     }
@@ -704,25 +788,11 @@ Result<void> Writer::writeSignatures(
     return {};
 }
 
-Result<Blake3Digest> Writer::digestWithCurrentWriter(Manifest previous) {
-    previous.comment = options_.comment;
-    previous.writer = describeSelf();
-    std::vector<std::byte> encoded;
-    auto written = encodeManifest(previous, encoded);
-    if (!written) {
-        return tl::unexpected<Error>(written.error());
-    }
-    return Blake3::of(HashDomain::Manifest, encoded);
-}
-
 bool Writer::isUnchanged() const {
     if (generation_ == 1 || encrypted_ || !signSeeds_.empty()) {
         return false;
     }
-    if (index_.size() != previousIndexSize_) {
-        return false;
-    }
-    return Blake3::of(HashDomain::Manifest, payload_) == previousManifest_;
+    return unchangedContent_;
 }
 
 Result<WriteSummary> Writer::finish() {
@@ -761,6 +831,9 @@ Result<WriteSummary> Writer::finish() {
     auto encodedManifest = encodeManifestPayload();
     if (!encodedManifest) {
         return tl::unexpected<Error>(encodedManifest.error());
+    }
+    if (delta_) {
+        commit.requiredFeatures |= deltaCommitFeature;
     }
     if (isUnchanged()) {
         finished_ = true;

@@ -47,7 +47,7 @@ Names from the archive are escaped before they reach your terminal, so a file ca
 
 ## Presets and codecs
 
-`update` leaves a bale archive alone when nothing changed, so it never adds an empty generation.
+`update` leaves a bale archive alone when nothing changed, so it never adds an empty generation. When something did change, it writes only the changed entries and the new chunks, so updating a huge tree costs a few hundred bytes of metadata, not a fresh copy of the whole file list. Every 16 updates in a row it writes a full list again to keep opening fast.
 
 `create` and `update` take a preset:
 

@@ -13,6 +13,7 @@ namespace {
 
 constexpr std::uint32_t versionField = 1;
 constexpr std::uint32_t entriesField = 2;
+constexpr std::uint32_t deltaField = 3;
 
 constexpr std::uint32_t offsetField = 4;
 constexpr std::uint32_t lengthField = 5;
@@ -132,7 +133,8 @@ decodeEntries(const TlvField& field, std::uint64_t maxEntries, std::vector<Index
 
 }
 
-Result<void> encodeIndex(std::span<const IndexEntry> entries, std::vector<std::byte>& out) {
+Result<void>
+encodeIndex(std::span<const IndexEntry> entries, std::vector<std::byte>& out, bool delta) {
     std::vector<std::byte> table;
     std::vector<std::byte> element;
     appendLeb128(table, entries.size());
@@ -168,7 +170,11 @@ Result<void> encodeIndex(std::span<const IndexEntry> entries, std::vector<std::b
     if (!version) {
         return version;
     }
-    return writer.bytes(entriesField, Criticality::Critical, table);
+    auto written = writer.bytes(entriesField, Criticality::Critical, table);
+    if (!written || !delta) {
+        return written;
+    }
+    return writer.unsignedValue(deltaField, Criticality::Critical, 1);
 }
 
 Result<void> decodeIndex(
@@ -177,7 +183,26 @@ Result<void> decodeIndex(
     std::uint64_t maxEntries,
     std::vector<IndexEntry>& out
 ) {
-    out.clear();
+    IndexLayer layer;
+    auto decoded = decodeIndexLayer(payload, offset, maxEntries, layer);
+    if (!decoded) {
+        return decoded;
+    }
+    if (layer.delta) {
+        return fail(ErrorKind::Malformed, "index is a delta and needs its base", offset);
+    }
+    out = std::move(layer.entries);
+    return {};
+}
+
+Result<void> decodeIndexLayer(
+    std::span<const std::byte> payload,
+    std::uint64_t offset,
+    std::uint64_t maxEntries,
+    IndexLayer& layer
+) {
+    auto& out = layer.entries;
+    layer = IndexLayer{};
     TlvReader reader(payload, offset);
     TlvField field;
     bool hasVersion = false;
@@ -191,7 +216,7 @@ Result<void> decodeIndex(
             break;
         }
 
-        if (field.number > entriesField) {
+        if (field.number > deltaField) {
             auto skipped = skipUnknownField(field);
             if (!skipped) {
                 return skipped;
@@ -220,6 +245,18 @@ Result<void> decodeIndex(
             continue;
         }
 
+        if (field.number == deltaField) {
+            auto marker = decodeTlvUnsigned(field);
+            if (!marker) {
+                return tl::unexpected<Error>(marker.error());
+            }
+            if (*marker != 1 || !hasEntries) {
+                return fail(ErrorKind::Malformed, "invalid index delta marker", field.offset);
+            }
+            layer.delta = true;
+            continue;
+        }
+
         if (!hasVersion) {
             return fail(ErrorKind::Malformed, "index entries before schema version", field.offset);
         }
@@ -232,6 +269,28 @@ Result<void> decodeIndex(
 
     if (!hasVersion || !hasEntries) {
         return fail(ErrorKind::Malformed, "index missing a required field", offset);
+    }
+    return {};
+}
+
+Result<void> mergeIndex(
+    std::span<const IndexEntry> base,
+    std::span<const IndexEntry> added,
+    std::vector<IndexEntry>& out
+) {
+    out.clear();
+    out.reserve(base.size() + added.size());
+    std::size_t left = 0;
+    std::size_t right = 0;
+    while (left < base.size() || right < added.size()) {
+        if (right == added.size() || (left < base.size() && base[left].key < added[right].key)) {
+            out.push_back(base[left++]);
+            continue;
+        }
+        if (left < base.size() && base[left].key == added[right].key) {
+            return fail(ErrorKind::Malformed, "delta index repeats a chunk of its base");
+        }
+        out.push_back(added[right++]);
     }
     return {};
 }

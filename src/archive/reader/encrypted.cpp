@@ -393,6 +393,9 @@ Result<void> Reader::loadMetadataEncrypted() {
     if (!decodedManifest) {
         return tl::unexpected<Error>(decodedManifest.error());
     }
+    if (manifest_.delta) {
+        return fail(ErrorKind::Unsupported, "encrypted archives do not use delta metadata");
+    }
     if (manifest_.objectIds.size() != manifest_.chunks.size()) {
         return fail(
             ErrorKind::Malformed,

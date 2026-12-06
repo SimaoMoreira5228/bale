@@ -48,6 +48,10 @@ struct Manifest {
     std::vector<std::array<std::byte, 32>> objectIds;
     std::string_view comment;
     WriterMetadata writer;
+    // NOTE: a delta lists only entries that changed since the previous generation and, in removed,
+    // NOTE: the paths that vanished; applyManifestDelta rebuilds the full manifest.
+    bool delta = false;
+    std::vector<std::string_view> removed;
 
     [[nodiscard]] std::span<const ChunkKey> chunksOf(const ManifestEntry& entry) const {
         return std::span(chunks).subspan(entry.firstChunk, entry.chunkCount);
@@ -63,6 +67,13 @@ struct Manifest {
 [[nodiscard]] Result<void> decodeManifest(
     std::span<const std::byte> payload,
     std::uint64_t offset,
+    const Limits& limits,
+    Manifest& out
+);
+
+[[nodiscard]] Result<void> applyManifestDelta(
+    const Manifest& base,
+    const Manifest& delta,
     const Limits& limits,
     Manifest& out
 );

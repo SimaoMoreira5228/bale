@@ -239,7 +239,7 @@ class Writer {
     [[nodiscard]] Result<void> resolveHardLinks();
     [[nodiscard]] Result<void> encodeManifestPayload();
     [[nodiscard]] WriterMetadata describeSelf() const;
-    [[nodiscard]] Result<Blake3Digest> digestWithCurrentWriter(Manifest previous);
+    [[nodiscard]] Result<bool> diffAgainstParent(const Manifest& current, Manifest& delta);
     [[nodiscard]] bool isUnchanged() const;
     [[nodiscard]] Result<RecordSpan> writeManifest(Blake3Digest& digest);
     [[nodiscard]] Result<RecordSpan> writeIndex(Blake3Digest& digest);
@@ -265,7 +265,9 @@ class Writer {
     std::uint64_t generation_ = 1;
     Blake3Digest previousCommit_{};
     std::optional<WriterMetadata> inheritedWriter_;
-    Blake3Digest previousManifest_{};
+    std::shared_ptr<Reader> parent_;
+    bool delta_ = false;
+    bool unchangedContent_ = false;
     std::uint64_t previousIndexSize_ = 0;
     std::uint64_t previousFooterOffset_ = 0;
     std::unique_ptr<ChunkPipeline> pipeline_;

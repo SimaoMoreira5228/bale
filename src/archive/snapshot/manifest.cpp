@@ -15,6 +15,8 @@ constexpr std::uint32_t versionField = 1;
 constexpr std::uint32_t entriesField = 2;
 constexpr std::uint32_t commentField = 3;
 constexpr std::uint32_t writerField = 4;
+constexpr std::uint32_t deltaField = 5;
+constexpr std::uint32_t removedField = 6;
 
 constexpr std::uint32_t pathField = 1;
 constexpr std::uint32_t kindField = 2;
@@ -612,6 +614,7 @@ Result<void> checkTree(std::span<const ManifestEntry> entries, std::uint64_t off
 }
 
 Result<void> decodeEntries(const TlvField& field, const Limits& limits, Manifest& out) {
+    // NOTE: a delta is validated for ordering only; the tree is checked once it is merged.
     auto list = TlvListReader::open(field, limits.maxEntries);
     if (!list) {
         return tl::unexpected<Error>(list.error());
@@ -644,7 +647,42 @@ Result<void> decodeEntries(const TlvField& field, const Limits& limits, Manifest
         }
         out.entries.push_back(*entry);
     }
-    return checkTree(out.entries, field.offset);
+    return {};
+}
+
+Result<void> decodeRemoved(const TlvField& field, const Limits& limits, Manifest& out) {
+    auto list = TlvListReader::open(field, limits.maxEntries);
+    if (!list) {
+        return tl::unexpected<Error>(list.error());
+    }
+    if (list->count() == 0) {
+        return fail(ErrorKind::Malformed, "explicit empty removed list", field.offset);
+    }
+
+    std::string scratch;
+    std::span<const std::byte> element;
+    std::uint64_t elementOffset = 0;
+    while (true) {
+        auto more = list->next(element, elementOffset);
+        if (!more) {
+            return tl::unexpected<Error>(more.error());
+        }
+        if (!*more) {
+            return {};
+        }
+        auto path = checkedPath(element, limits, scratch, elementOffset);
+        if (!path) {
+            return tl::unexpected<Error>(path.error());
+        }
+        if (!out.removed.empty() && *path <= out.removed.back()) {
+            return fail(
+                ErrorKind::Malformed,
+                "removed paths not in strictly increasing byte order",
+                elementOffset
+            );
+        }
+        out.removed.push_back(*path);
+    }
 }
 
 }
@@ -684,7 +722,21 @@ Result<void> encodeManifest(const Manifest& manifest, std::vector<std::byte>& ou
             return comment;
         }
     }
-    return encodeWriterMetadata(manifest.writer, writerField, writer, element);
+    auto described = encodeWriterMetadata(manifest.writer, writerField, writer, element);
+    if (!described || !manifest.delta) {
+        return described;
+    }
+
+    auto marker = writer.unsignedValue(deltaField, Criticality::Critical, 1);
+    if (!marker || manifest.removed.empty()) {
+        return marker;
+    }
+    std::vector<std::byte> removed;
+    appendLeb128(removed, manifest.removed.size());
+    for (std::string_view path : manifest.removed) {
+        appendTlvListElement(removed, bytesOf(path));
+    }
+    return writer.bytes(removedField, Criticality::Critical, removed);
 }
 
 Result<void> decodeManifest(
@@ -707,7 +759,7 @@ Result<void> decodeManifest(
             break;
         }
 
-        if (field.number > writerField) {
+        if (field.number > removedField) {
             auto skipped = skipUnknownField(field);
             if (!skipped) {
                 return skipped;
@@ -715,7 +767,8 @@ Result<void> decodeManifest(
             continue;
         }
 
-        bool critical = field.number == versionField || field.number == entriesField;
+        bool critical = field.number == versionField || field.number == entriesField ||
+            field.number == deltaField || field.number == removedField;
         auto criticality =
             requireCriticality(field, critical ? Criticality::Critical : Criticality::Noncritical);
         if (!criticality) {
@@ -753,6 +806,28 @@ Result<void> decodeManifest(
             continue;
         }
 
+        if (field.number == deltaField) {
+            auto marker = decodeTlvUnsigned(field);
+            if (!marker) {
+                return tl::unexpected<Error>(marker.error());
+            }
+            if (*marker != 1 || !hasEntries) {
+                return fail(ErrorKind::Malformed, "invalid manifest delta marker", field.offset);
+            }
+            out.delta = true;
+            continue;
+        }
+        if (field.number == removedField) {
+            if (!out.delta) {
+                return fail(ErrorKind::Malformed, "removed paths without a delta", field.offset);
+            }
+            auto removed = decodeRemoved(field, limits, out);
+            if (!removed) {
+                return removed;
+            }
+            continue;
+        }
+
         if (field.value.empty()) {
             return fail(
                 ErrorKind::Malformed,
@@ -775,6 +850,74 @@ Result<void> decodeManifest(
     if (!hasVersion || !hasEntries) {
         return fail(ErrorKind::Malformed, "manifest missing a required field", offset);
     }
+    if (out.delta) {
+        return {};
+    }
+    return checkTree(out.entries, offset);
+}
+
+Result<void> applyManifestDelta(
+    const Manifest& base,
+    const Manifest& delta,
+    const Limits& limits,
+    Manifest& out
+) {
+    if (base.delta || !delta.delta) {
+        return fail(ErrorKind::Malformed, "manifest delta needs a full base");
+    }
+    if (base.encrypted() != delta.encrypted() && !delta.chunks.empty() && !base.chunks.empty()) {
+        return fail(ErrorKind::Malformed, "manifest delta mixes encrypted and plain chunks");
+    }
+    auto chunkTotal = checkedAdd(base.chunks.size(), delta.chunks.size());
+    if (!chunkTotal || *chunkTotal > std::numeric_limits<std::uint32_t>::max()) {
+        return fail(ErrorKind::LimitExceeded, "too many chunk references");
+    }
+
+    Manifest merged;
+    merged.chunks = base.chunks;
+    merged.chunks.insert(merged.chunks.end(), delta.chunks.begin(), delta.chunks.end());
+    merged.objectIds = base.objectIds;
+    merged.objectIds.insert(merged.objectIds.end(), delta.objectIds.begin(), delta.objectIds.end());
+    merged.comment = delta.comment;
+    merged.writer = delta.writer;
+    merged.entries.reserve(base.entries.size() + delta.entries.size());
+
+    const auto chunkShift = static_cast<std::uint32_t>(base.chunks.size());
+    std::size_t left = 0;
+    std::size_t right = 0;
+    std::size_t gone = 0;
+    while (left < base.entries.size() || right < delta.entries.size()) {
+        bool takeBase = right == delta.entries.size() ||
+            (left < base.entries.size() && base.entries[left].path < delta.entries[right].path);
+        if (takeBase) {
+            const ManifestEntry& kept = base.entries[left++];
+            if (gone < delta.removed.size() && delta.removed[gone] == kept.path) {
+                ++gone;
+                continue;
+            }
+            merged.entries.push_back(kept);
+            continue;
+        }
+
+        ManifestEntry added = delta.entries[right++];
+        added.firstChunk += chunkShift;
+        if (left < base.entries.size() && base.entries[left].path == added.path) {
+            ++left;
+        }
+        merged.entries.push_back(added);
+    }
+    if (gone != delta.removed.size()) {
+        return fail(ErrorKind::Malformed, "delta removes a path its base does not have");
+    }
+    if (merged.entries.size() > limits.maxEntries) {
+        return fail(ErrorKind::LimitExceeded, "entry count limit exceeded");
+    }
+
+    auto tree = checkTree(merged.entries, 0);
+    if (!tree) {
+        return tree;
+    }
+    out = std::move(merged);
     return {};
 }
 
