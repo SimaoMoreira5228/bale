@@ -256,7 +256,7 @@ Result<std::vector<Node>> walkTree(
     std::uint64_t totalBytes = 0;
 
     for (std::size_t head = 0; head < queue.size(); ++head) {
-        PendingDir& current = queue[head];
+        const PendingDir current = std::move(queue[head]);
         if (current.depth > limits.maxDepth) {
             return fail(ErrorKind::LimitExceeded, "ISO directory nesting exceeds limit");
         }

@@ -208,6 +208,24 @@ TEST_CASE("iso reader de-duplicates versioned files") {
     CHECK(streamAll(*reader, reader->entries()[0]) == "first\n");
 }
 
+TEST_CASE("iso reader walks sibling directories") {
+    IsoSpec spec;
+    spec.files.clear();
+    for (const char* path : {"a/one.txt", "b/two.txt", "c/three.txt", "c/d/four.txt"}) {
+        FileSpec file;
+        file.path = path;
+        file.data = path;
+        spec.files.push_back(file);
+    }
+
+    auto reader = openImage(iso::test::buildIso(spec));
+    REQUIRE(reader);
+    CHECK(reader->entries().size() == 8);
+    const Entry* nested = findEntry(*reader, "c/d/four.txt");
+    REQUIRE(nested != nullptr);
+    CHECK(streamAll(*reader, *nested) == "c/d/four.txt");
+}
+
 TEST_CASE("iso reader concatenates multi-extent files") {
     IsoSpec spec;
     FileSpec split;
