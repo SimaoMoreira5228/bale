@@ -94,6 +94,7 @@ typedef enum bale_symlinks {
 } bale_symlinks;
 
 /*
+ * New files and directories follow the process umask.
  * Directories that already exist are never modified. Names Windows cannot hold are refused on
  * Windows, and elsewhere only with portable_names.
  */

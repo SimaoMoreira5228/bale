@@ -15,6 +15,7 @@ constexpr std::uint32_t allModeBits = 07777;
 constexpr std::uint32_t defaultFileMode = 0644;
 constexpr std::uint32_t defaultDirectoryMode = 0755;
 constexpr std::uint32_t ownerAccess = 0700;
+constexpr std::uint32_t defaultUmask = 0022;
 constexpr std::size_t minimumIdSlots = 64;
 constexpr std::size_t compareChunkBytes = std::size_t{256} << 10;
 constexpr std::uint64_t emptyId = ~std::uint64_t{0};
@@ -321,14 +322,15 @@ Result<EntryResult> Extractor::finishComparison(const OsHandle& file) {
 
 std::uint32_t Extractor::fileMode(const EntryMetadata& metadata) const {
     const std::uint32_t allowed = policy_.restoreSpecialModeBits ? allModeBits : permissionBits;
-    return metadata.mode.value_or(defaultFileMode) & allowed & ~policy_.umask;
+    return metadata.mode.value_or(defaultFileMode) & allowed &
+        ~policy_.umask.value_or(defaultUmask);
 }
 
 std::uint32_t Extractor::directoryMode(const EntryMetadata& metadata) const {
     const std::uint32_t allowed = policy_.restoreSpecialModeBits ? allModeBits : permissionBits;
     const std::uint32_t mode = metadata.mode.value_or(defaultDirectoryMode) & allowed;
 
-    return (mode & ~policy_.umask) | ownerAccess;
+    return (mode & ~policy_.umask.value_or(defaultUmask)) | ownerAccess;
 }
 
 void Extractor::nextTempName(TempName& name) {

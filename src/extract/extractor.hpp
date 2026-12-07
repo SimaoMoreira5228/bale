@@ -71,7 +71,7 @@ struct ExtractPolicy {
     bool restoreMtime = true;
     bool restoreSpecialModeBits = false;
     bool restoreOwnership = false;
-    std::uint32_t umask = 0022;
+    std::optional<std::uint32_t> umask;
     std::vector<std::string> includes;
     std::vector<std::string> excludes;
 };

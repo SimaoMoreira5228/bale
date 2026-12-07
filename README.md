@@ -35,7 +35,7 @@ Most commands take `--json` if you'd rather parse the output. It prints one JSON
 
 `extract` never writes outside the output directory. It refuses `..`, absolute paths, drive letters and Windows device names. Symlinks are refused too, unless you pass `--allow-symlinks`, and even then only links that stay inside the output get created.
 
-By default `extract` drops setuid, setgid and sticky bits and leaves files owned by you. `--special-mode-bits` keeps the bits, and `--same-owner` restores the stored owner and group, which usually needs root. Bale archives and tar record both.
+By default `extract` drops setuid, setgid and sticky bits and leaves files owned by you. `--special-mode-bits` keeps the bits, and `--same-owner` restores the stored owner and group, which usually needs root. Bale archives and tar record both. Your umask applies to what gets created, new folders keep an inherited setgid bit, and on filesystems that refuse permissions (FAT, some network shares) files are extracted without them.
 
 Existing files are left alone unless you pass `--replace` or `--skip-existing`. Each file is written under a temporary name and moved into place only when it's complete and its checksum matches. You never end up with a half-written file under its real name.
 

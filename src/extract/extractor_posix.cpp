@@ -6,8 +6,10 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -101,6 +103,39 @@ Result<void> applyOwner(int fd, const EntryMetadata& metadata, bool restore) {
     return {};
 }
 
+std::uint32_t processUmask() {
+#ifdef __linux__
+    const OsHandle status(openAt(AT_FDCWD, "/proc/self/status", O_RDONLY | O_CLOEXEC));
+    std::array<char, 1024> text{};
+    if (status.valid() && ::read(status.get(), text.data(), text.size() - 1) > 0) {
+        constexpr char key[] = "\nUmask:";
+        const char* found = std::strstr(text.data(), key);
+        if (found != nullptr) {
+            return static_cast<std::uint32_t>(std::strtoul(found + sizeof(key) - 1, nullptr, 8));
+        }
+    }
+#endif
+
+    // NOTE: umask can only be read by setting it. 077 keeps files other threads create private.
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+    const mode_t current = ::umask(077);
+    ::umask(current);
+    return static_cast<std::uint32_t>(current);
+}
+
+Result<void> applyMode(int fd, std::uint32_t mode) {
+    if (::fchmod(fd, static_cast<mode_t>(mode)) == 0) {
+        return {};
+    }
+
+    // NOTE: FAT and some network mounts refuse modes. The entry keeps its owner-only mode.
+    if (errno == EPERM || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS) {
+        return {};
+    }
+    return systemFailure(ErrorKind::Io, "cannot set permissions");
+}
+
 Result<void> applyTimes(int fd, const char* name, const EntryMetadata& metadata, bool restore) {
     if (!restore || !metadata.mtimeNanoseconds) {
         return {};
@@ -136,6 +171,22 @@ Result<void> syncHandle(int fd) {
     return {};
 }
 
+int renameOverPlaceholder(int directory, const char* from, const char* to) {
+    const int placeholder = openAt(directory, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (placeholder < 0) {
+        return -1;
+    }
+    ::close(placeholder);
+
+    if (::renameat(directory, from, directory, to) != 0) {
+        const int error = errno;
+        ::unlinkat(directory, to, 0);
+        errno = error;
+        return -1;
+    }
+    return 0;
+}
+
 int renameNoReplace(int directory, const char* from, const char* to) {
 #if defined(__linux__) && defined(RENAME_NOREPLACE)
     if (::renameat2(directory, from, directory, to, RENAME_NOREPLACE) == 0) {
@@ -153,11 +204,14 @@ int renameNoReplace(int directory, const char* from, const char* to) {
     }
 #endif
 
-    if (::linkat(directory, from, directory, to, 0) != 0) {
+    if (::linkat(directory, from, directory, to, 0) == 0) {
+        ::unlinkat(directory, from, 0);
+        return 0;
+    }
+    if (errno != EPERM && errno != ENOTSUP && errno != EOPNOTSUPP && errno != ENOSYS) {
         return -1;
     }
-    ::unlinkat(directory, from, 0);
-    return 0;
+    return renameOverPlaceholder(directory, from, to);
 }
 
 [[nodiscard]] bool sameFile(const struct stat& left, const struct stat& right) {
@@ -197,7 +251,13 @@ Extractor::open(const std::filesystem::path& destinationRoot, const ExtractPolic
     if (fd < 0) {
         return systemFailure(ErrorKind::Io, "cannot open extraction root");
     }
-    return Extractor(OsHandle(fd), policy);
+
+    OsHandle root(fd);
+    ExtractPolicy resolved = policy;
+    if (!resolved.umask) {
+        resolved.umask = processUmask();
+    }
+    return Extractor(std::move(root), resolved);
 }
 
 Result<OsHandle> Extractor::openParent(std::string_view path, bool create) {
@@ -371,8 +431,10 @@ Extractor::createDirectory(const ArchivePath& path, const EntryMetadata& metadat
         return tl::unexpected<Error>(owned.error());
     }
 
-    if (::fchmod(fd, static_cast<mode_t>(directoryMode(metadata))) != 0) {
-        return systemFailure(ErrorKind::Io, "cannot set directory permissions");
+    const auto inherited = static_cast<std::uint32_t>(status.st_mode & S_ISGID);
+    auto moded = applyMode(fd, directoryMode(metadata) | inherited);
+    if (!moded) {
+        return tl::unexpected<Error>(moded.error());
     }
 
     if (policy_.restoreMtime && metadata.mtimeNanoseconds) {
@@ -463,8 +525,9 @@ Result<EntryResult> Extractor::finishFile(PendingFile& file) {
         return tl::unexpected<Error>(owned.error());
     }
 
-    if (::fchmod(fd, static_cast<mode_t>(fileMode(file.metadata_))) != 0) {
-        return systemFailure(ErrorKind::Io, "cannot set file permissions");
+    auto moded = applyMode(fd, fileMode(file.metadata_));
+    if (!moded) {
+        return tl::unexpected<Error>(moded.error());
     }
 
     auto times = applyTimes(fd, nullptr, file.metadata_, policy_.restoreMtime);

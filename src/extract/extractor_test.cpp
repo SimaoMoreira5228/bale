@@ -547,7 +547,9 @@ TEST_CASE("Uncommitted or failed pending files leave nothing behind") {
 #ifndef _WIN32
 TEST_CASE("Extractor strips privileged mode bits unless the policy allows them") {
     TempTree tree;
-    auto extractor = openExtractor(tree);
+    auto extractor = openExtractor(tree, [](ExtractPolicy& policy) {
+        policy.umask = 0022;
+    });
 
     REQUIRE(extractFile(extractor, "setuid", "x", withMode(06777)));
     CHECK(modeOf(tree.root() / "setuid") == 0755);
@@ -562,6 +564,32 @@ TEST_CASE("Extractor strips privileged mode bits unless the policy allows them")
     });
     REQUIRE(extractFile(permissive, "kept", "x", withMode(04777)));
     CHECK(modeOf(tree.root() / "kept") == 04777);
+}
+
+TEST_CASE("Extractor follows the process umask unless the policy sets one") {
+    TempTree tree;
+    const mode_t previous = ::umask(077);
+    auto extractor = openExtractor(tree);
+    ::umask(previous);
+
+    REQUIRE(extractor.createDirectory(at("folder"), withMode(0755)));
+    REQUIRE(extractFile(extractor, "folder/file", "x", withMode(0644)));
+    CHECK(modeOf(tree.root() / "folder") == 0700);
+    CHECK(modeOf(tree.root() / "folder/file") == 0600);
+}
+
+TEST_CASE("Extractor keeps the setgid bit that new directories inherit") {
+    TempTree tree;
+    REQUIRE(::chmod(tree.root().c_str(), 02755) == 0);
+    auto extractor = openExtractor(tree, [](ExtractPolicy& policy) {
+        policy.umask = 0022;
+    });
+
+    REQUIRE(extractor.createDirectory(at("listed"), withMode(0755)));
+    REQUIRE(extractFile(extractor, "implied/file", "x"));
+    REQUIRE(extractor.createDirectory(at("implied"), withMode(0750)));
+    CHECK(modeOf(tree.root() / "listed") == 02755);
+    CHECK(modeOf(tree.root() / "implied") == 02750);
 }
 #endif
 
