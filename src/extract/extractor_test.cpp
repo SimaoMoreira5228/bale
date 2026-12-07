@@ -585,11 +585,18 @@ TEST_CASE("Extractor keeps the setgid bit that new directories inherit") {
         policy.umask = 0022;
     });
 
+    // NOTE: BSD systems pass the group on without the bit, so a plain mkdir is the reference.
+    REQUIRE(::mkdir((tree.root() / "plain").c_str(), 0755) == 0);
+    const std::uint32_t inherited = modeOf(tree.root() / "plain") & 02000;
+#ifdef __linux__
+    CHECK(inherited == 02000);
+#endif
+
     REQUIRE(extractor.createDirectory(at("listed"), withMode(0755)));
     REQUIRE(extractFile(extractor, "implied/file", "x"));
     REQUIRE(extractor.createDirectory(at("implied"), withMode(0750)));
-    CHECK(modeOf(tree.root() / "listed") == 02755);
-    CHECK(modeOf(tree.root() / "implied") == 02750);
+    CHECK(modeOf(tree.root() / "listed") == (0755 | inherited));
+    CHECK(modeOf(tree.root() / "implied") == (0750 | inherited));
 }
 #endif
 
