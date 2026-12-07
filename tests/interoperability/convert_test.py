@@ -115,11 +115,14 @@ def convert_and_check(work, expected, origin, target):
 
     shares = origin in KEEPS_HARDLINKS and target in KEEPS_HARDLINKS
     drops = origin in KEEPS_HARDLINKS and origin != "bale" and target not in KEEPS_HARDLINKS
+    actual = describe(output)
     if drops:
+        # NOTE: the order of a cpio listing decides which of the two names carries the data.
+        dropped = "hardlink.bin" if "hardlink.bin" not in actual else "big.bin"
         if "1 skipped" not in result.stdout:
             failures.append(f"{label}: a skipped hard link must be counted: {result.stdout}")
-        expected = {name: entry for name, entry in expected.items() if name != "hardlink.bin"}
-    problems = differences(expected, describe(output), shares)
+        expected = {name: entry for name, entry in expected.items() if name != dropped}
+    problems = differences(expected, actual, shares)
     for problem in problems:
         failures.append(f"{label}: {problem}")
 

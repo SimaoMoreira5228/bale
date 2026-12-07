@@ -153,11 +153,14 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
         COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/interoperability/cli_test.py
             $<TARGET_FILE:bale>
     )
-    add_test(
-        NAME interoperability.convert
-        COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/interoperability/convert_test.py
-            $<TARGET_FILE:bale>
-    )
+    # NOTE: the source tree needs symlinks, Unix modes and names that Windows cannot hold.
+    if(NOT WIN32)
+        add_test(
+            NAME interoperability.convert
+            COMMAND Python3::Interpreter -I
+                ${CMAKE_CURRENT_SOURCE_DIR}/interoperability/convert_test.py $<TARGET_FILE:bale>
+        )
+    endif()
     add_test(
         NAME interoperability.formats
         COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/interoperability/formats_test.py
